@@ -1,3 +1,4 @@
+import { feedbackTotals, choices } from "./feedback.js";
 import { now, clip } from "./store.js";
 import { card } from "./cards.js";
 import { z } from "zod";
@@ -220,7 +221,9 @@ export function rollup(engine, sid = null, days = 7, until = now()) {
     active: active.length,
     surveys: survey.length,
     votes: votes.length,
-    ratings: [0, 1, 2].map((i) => votes.filter((v) => v === i).length),
+    ratings: feedbackTotals(survey).totals,
+    legacy: feedbackTotals(survey).legacy,
+    ratingNames: choices,
     clarity: {
       count: stories.length,
       merged: stories.filter((s) => s.state === "applied").length,
@@ -253,7 +256,7 @@ export function statsText(s) {
       s.fired +
       "　异常记录 " +
       s.warningCount,
-    "解决 / 部分解决 / 未解决　" + s.ratings.join(" / "),
+    choices.join(" / ") + "　" + s.ratings.join(" / "),
     "需求 " +
       s.clarity.count +
       " 个　已回答 " +

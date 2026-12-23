@@ -166,10 +166,26 @@ export class Feishu {
       verified: Array.isArray(ids.items),
       topic: details.chat_mode === "topic",
       title: details.name,
+      description: details.description,
       expires: Date.now() + 60000,
     };
     this.cache.set(chat, out);
     return out;
+  }
+  async privateCheck(user, card, uuid) {
+    const result = await this.request(
+      "/im/v1/messages?receive_id_type=open_id",
+      "POST",
+      {
+        receive_id: user,
+        msg_type: "interactive",
+        content: JSON.stringify(card),
+        uuid,
+      },
+    );
+    if (!result.message_id || !result.chat_id)
+      throw Error("验收卡未取得完整的消息标识");
+    return result;
   }
   async send(to, type, body, uuid = uid()) {
     const payload = { msg_type: type, content: JSON.stringify(body), uuid };

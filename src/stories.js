@@ -248,7 +248,7 @@ export class Stories {
         const p = this.db.get("panel", q.panel);
         if (!p) continue;
         p.state = "done";
-        this.db.put("panel", p.id, p);
+        this.engine.delivery.stage(p);
         await this.engine.delivery.update(p, []);
       }
       if (story.origin)

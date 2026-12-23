@@ -1,3 +1,5 @@
+import { revisions, compare } from "./knowledge-history.js";
+import { events, runDetails, healthReport } from "./inspection.js";
 import { redeem, signedIn } from "./console-access.js";
 import { rollup } from "./insights.js";
 import { BotApi } from "./bot-api.js";
@@ -10,6 +12,8 @@ import { wake } from "./jobs.js";
 
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
+  ["/reader.js", ["reader.js", "text/javascript"]],
+  ["/inspection.js", ["inspection.js", "text/javascript"]],
   ["/index.js", ["index.js", "text/javascript"]],
   ["/style.css", ["style.css", "text/css"]],
 ]);
@@ -63,8 +67,8 @@ function state(e, sid) {
     proposals: db.list("proposal", sid || null, 60).map(({ text, ...p }) => p),
     sources: db.list("source", sid || null, 60),
     panels: db.list("panel", sid || null, 60),
-    pages: db
-      .list("page", sid || null, 120)
+    pages: (sid ? e.library.list(sid) : db.list("page", null, 120))
+      .slice(0, 120)
       .map(({ text, ...page }) => ({ ...page, preview: clip(text, 260) })),
     rooms: Array.from(e.rooms.rooms, ([sid, r]) => ({
       sid,
@@ -150,6 +154,8 @@ async function action(e, path, data) {
         throw Error("任务已结束或不存在");
       return { ok: true };
     }
+    case "/api/schedule":
+      return e.jobs.schedule(s, data.id, data.action, data.value || "", true);
     case "/api/cancel":
       return e.jobs.cancel(s.sid, data.id, null, true);
     case "/api/stop":
@@ -283,6 +289,17 @@ export function consoleServer(e) {
         }
         return reply(res, 405, { error: "无效请求" });
       }
+      if (path === "/api/ops/check" && req.method === "POST") {
+        if (!root || req.headers.origin)
+          return reply(res, 403, { error: "仅限本地主口令" });
+        const payload = await body(req);
+        if (
+          payload.target !== "single-configured-admin" ||
+          Object.keys(payload).length !== 1
+        )
+          return reply(res, 400, { error: "仅支持初始管理员本人" });
+        return reply(res, 200, await e.checks.selfTest());
+      }
       if (path === "/api/ops/databases" && req.method === "GET" && identity)
         return reply(res, 200, e.databases.list(null));
       const publicDemo =
@@ -295,6 +312,13 @@ export function consoleServer(e) {
         });
       if (req.method === "GET") {
         const sid = q.get("sid") || null;
+        if (path === "/api/events")
+          return reply(res, 200, events(db, Object.fromEntries(q)));
+        if (path === "/api/execution")
+          return reply(res, 200, runDetails(e, sid, q.get("run")));
+        if (path === "/api/service") return reply(res, 200, healthReport(e));
+        if (path === "/api/ops/diagnostics")
+          return reply(res, 200, e.checks.snapshot());
         if (path === "/api/stats")
           return reply(res, 200, rollup(e, sid, Number(q.get("days") || 7)));
         if (path === "/api/state") return reply(res, 200, state(e, sid));
@@ -309,6 +333,16 @@ export function consoleServer(e) {
               limit: 500,
             }),
           );
+        if (path === "/api/revisions")
+          return reply(res, 200, revisions(e.library, sid, q.get("key")));
+        if (path === "/api/diff")
+          return reply(
+            res,
+            200,
+            compare(e.library, sid, q.get("key"), q.get("from"), q.get("to")),
+          );
+        if (path === "/api/search")
+          return reply(res, 200, e.library.search(sid, q.get("q") || "", 24));
         if (path === "/api/page")
           return reply(
             res,

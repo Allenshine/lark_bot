@@ -35,6 +35,14 @@ async function request(route, body) {
 }
 async function execute() {
   switch (cmd) {
+    case "diagnostics":
+      return request("/api/ops/diagnostics");
+    case "check":
+      if (sid !== "--to-owner" || rest.length)
+        throw Error(
+          "只读检查请用 diagnostics，确认私发给唯一管理员请用 check --to-owner",
+        );
+      return request("/api/ops/check", { target: "single-configured-admin" });
     case "health":
       return request("/health");
     case "trace": {
@@ -64,7 +72,7 @@ async function execute() {
     }
     default:
       throw Error(
-        "用法 npm run ops -- health | sessions | jobs | usage | nodes | runs | queue | dead | trace [会话] [搜索词] | wake 会话 消息 | stop 会话 | cancel 会话 任务 | retry 会话 轮次 | replay 事件",
+        "用法 npm run ops -- diagnostics | health | sessions | jobs | usage | nodes | runs | queue | dead | trace [会话] [搜索词] | wake 会话 消息 | stop 会话 | cancel 会话 任务 | retry 会话 轮次 | replay 事件",
       );
   }
 }

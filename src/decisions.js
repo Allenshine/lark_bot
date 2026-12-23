@@ -72,7 +72,7 @@ export async function reviseSeats(engine, input, id, people) {
   const { ready } = requirements(p);
   if (ready) p.state = "done";
   db.transaction(() => {
-    db.put("panel", id, p);
+    engine.delivery.stage(p);
     db.log(p.sid, "ack.roster", { id, people, owner: input.speaker });
     if (ready) db.enqueue(completion(p));
   });

@@ -1,16 +1,9 @@
 import { clip, hash, now } from "./store.js";
-export function tokens(s) {
-  return [
-    ...new Set(
-      [...s.toLowerCase().matchAll(/[a-z\d_-]+|[\p{Script=Han}]/gu)].map(
-        (x) => x[0],
-      ),
-    ),
-  ].slice(0, 80);
-}
+import { SearchIndex, searchSnapshots } from "./search-index.js";
 export class Library {
   constructor(db) {
     this.db = db;
+    this.index = new SearchIndex(db);
   }
   save(sid, speaker, name, text, kind = "note", origin = null) {
     if (!name || name.length > 100 || !text?.trim())
@@ -37,6 +30,7 @@ export class Library {
     const publish = () => {
       this.db.put("revision", key + "@" + item.version, item, key);
       this.db.put("page", key, item);
+      this.index.replace(item);
       this.db.log(sid, "knowledge.saved", { key, name, version: item.version });
     };
     if (this.db.db.isTransaction) publish();
@@ -44,39 +38,51 @@ export class Library {
     return item;
   }
   list(sid) {
-    return [...this.db.list("page", sid), ...this.db.list("page", "*")];
+    return [
+      ...this.db.list("page", sid),
+      ...this.db.list("page", "*"),
+      ...this.pinned(sid),
+    ];
   }
   search(sid, query, limit = 6) {
-    const words = tokens(query);
-    return this.list(sid)
-      .map((page) => {
-        const title = page.name.toLowerCase();
-        const text = page.text.toLowerCase();
-        let score = 0,
-          pos = Infinity;
-        for (const word of words) {
-          if (title.includes(word)) score += 5;
-          const index = text.indexOf(word);
-          if (index !== -1) {
-            score++;
-            pos = Math.min(pos, index);
-          }
-        }
-        if (title === query.toLowerCase()) score += 50;
-        const start = Number.isFinite(pos) ? Math.max(0, pos - 120) : 0;
-        return {
-          key: page.key,
-          title: page.name,
-          score,
-          kind: page.kind,
-          excerpt: clip(page.text.slice(start), 1200),
-        };
-      })
-      .filter((x) => x.score > 0)
+    const local = this.index.query(sid, query, limit);
+    return [...local, ...searchSnapshots(this.pinned(sid), query)]
       .sort((a, b) => b.score - a.score)
       .slice(0, limit);
   }
+  pinned(sid) {
+    if (!sid?.includes("/")) return [];
+    const chat = sid.split("/")[0];
+    return this.db
+      .list("topicPin", chat)
+      .map((x) => {
+        const page = this.db.get("revision", x.key + "@" + x.version);
+        if (page?.sid === chat && this.db.get("page", x.key)?.sid === chat)
+          return { ...page, shared: true };
+      })
+      .filter(Boolean);
+  }
+  pin(m, key, on) {
+    if (m.dm || m.root || m.sid !== m.chat || !["on", "off"].includes(on))
+      throw Error("请在群主流使用 /wiki topics 编号 on 或 off");
+    const item = this.read(m.sid, key);
+    if (item.sid !== m.sid || !["note", "skill", "sop"].includes(item.kind))
+      throw Error("只支持当前群的笔记、手册和已发布流程");
+    if (on === "on")
+      this.db.put("topicPin", key, { key, version: item.version, sid: m.sid });
+    else this.db.delete("topicPin", key);
+    this.db.log(m.sid, "knowledge.sharing", {
+      key,
+      version: item.version,
+      user: m.speaker,
+      on,
+    });
+    return item;
+  }
   read(sid, key, version) {
+    const pinned = this.pinned(sid).find((x) => x.key === key);
+    if (pinned && (!version || Number(version) === pinned.version))
+      return pinned;
     const page = version
       ? this.db.get("revision", key + "@" + version)
       : this.db.get("page", key);
@@ -94,6 +100,7 @@ export class Library {
     const page = this.read(sid, key);
     if (page.kind === "source") throw Error("请使用 /source remove 注销来源");
     if (page.sid !== sid) throw Error("不能移除共享知识");
+    this.db.delete("topicPin", key);
     this.db.delete("page", key);
   }
 }

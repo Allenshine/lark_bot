@@ -1,3 +1,5 @@
+import { recordRating } from "./feedback.js";
+import { ConnectionCheck } from "./connection-check.js";
 import { address, clean, clip, id, now, uid } from "./store.js";
 import { allow, inbound } from "./message.js";
 import { Cluster } from "./cluster.js";
@@ -13,7 +15,7 @@ import { ChatDirectory } from "./chat-directory.js";
 import { WorkStreams } from "./work-streams.js";
 import { Runtime } from "./runtime.js";
 import { Delivery } from "./delivery.js";
-import { welcome } from "./cards.js";
+import { WelcomeDesk } from "./welcome.js";
 import { restoreInterrupted } from "./checkpoint.js";
 import { acceptSeat, completion, markVote } from "./decisions.js";
 import { updatePicker } from "./plans.js";
@@ -31,9 +33,11 @@ export class Engine {
     this.stories = new Stories(this);
     this.handbook = new Handbook(this);
     this.jobs = new Jobs(config, db, port, this.tools);
-    this.delivery = new Delivery(db, port);
+    this.checks = new ConnectionCheck(this);
+    this.delivery = new Delivery(db, port, this.checks);
     this.runtime = new Runtime(this);
     this.work = new WorkStreams(this);
+    this.welcome = new WelcomeDesk(this);
     this.directory = new ChatDirectory(this);
     this.databases = new Databases(this);
     this.pending = new Map();
@@ -112,6 +116,10 @@ export class Engine {
     for (const input of this.db.pending()) {
       if (this.pending.size >= this.config.WORKERS) break;
       if (this.pending.has(input.sid) || !this.db.claim(input.key)) continue;
+      if (input.source === "onboard" && !this.welcome.valid(input)) {
+        this.db.finish([input.key], "cancelled");
+        continue;
+      }
       if (
         !this.allowed(input.speaker, input.chat) ||
         this.db.get("removed", input.chat)
@@ -197,6 +205,7 @@ export class Engine {
     };
     every(350, () => this.pump());
     every(1000, () => this.jobs.tick());
+    every(1000, () => this.delivery.retryUpdates(this.config.MODELS));
     every(1000, () => this.work.tick());
     every(10000, () => this.directory.reconcile());
     every(60000, () => this.rooms.sweep());
@@ -290,6 +299,7 @@ export class Engine {
       if (!chat) return;
       this.port.cache?.delete(chat);
       if (type === "left") {
+        this.welcome.leave(chat);
         this.db.put("removed", chat, true);
         for (const item of this.work.batches().filter((b) => b.chat === chat))
           this.work.cancel(item, item.id);
@@ -305,11 +315,7 @@ export class Engine {
       if (this.db.get("createdChat", chat)?.at > now() - 300000) return;
       const speaker = data.operator_id?.open_id;
       if (!this.allowed(speaker, chat) || this.db.get("quiet", chat)) return;
-      const t = address(chat);
-      this.session(t);
-      const setup = this.db.get("onboard", "global");
-      if (setup) this.enqueue(wake({ ...t, speaker }, "onboard", setup));
-      else await this.delivery.send(t, "interactive", welcome());
+      await this.welcome.join(chat, speaker, data);
     }
   }
   async message(data) {
@@ -348,6 +354,9 @@ export class Engine {
       return "returned";
     }
     if (gate !== "accept") return gate;
+    this.checks.mark("message");
+    if (m.mentioned && !m.dm) this.checks.mark("mention");
+    if (m.root) this.checks.mark("topic");
     this.session(m);
     if (!m.text && !m.files.length) {
       await delivery.reaction(m, "WHAT");
@@ -478,6 +487,8 @@ export class Engine {
       !this.allowed(who, chat)
     )
       return false;
+    if (key === "connect-test")
+      return this.checks.press({ ref, who, mid, chat });
     const r = db.get("run", ref);
     if (r) {
       if (
@@ -531,7 +542,8 @@ export class Engine {
         !markVote(db, p, who, Number(key.slice(5)))
       )
         return false;
-      db.put("panel", p.id, p);
+      if (p.kind === "rating") recordRating(db, p);
+      delivery.stage(p);
       db.log(p.sid, "card." + p.kind, { id: ref, who, key });
       if (p.kind === "ack" && p.state === "done") db.enqueue(completion(p));
       if (p.kind === "choice")
@@ -546,6 +558,7 @@ export class Engine {
       return true;
     });
     if (!changed) return false;
+    this.checks.mark("click");
     await delivery.update(p, config.MODELS);
     this.pump();
     return true;

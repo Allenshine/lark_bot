@@ -1,3 +1,5 @@
+import { createReader } from "./reader.js";
+import { createInspector } from "./inspection.js";
 const $ = (q) => document.querySelector(q);
 const el = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -27,6 +29,7 @@ const titles = {
   jobs: "后台任务",
   wiki: "知识库",
   trace: "执行记录",
+  service: "接入检查",
   stories: "需求澄清",
   usage: "会话统计",
 };
@@ -80,6 +83,8 @@ async function api(path, data) {
   return out;
 }
 function choose(next) {
+  inspector.reset();
+  reader.reset();
   sid = next;
   snapshot = "";
   refresh();
@@ -241,6 +246,33 @@ function operation(label, route, data) {
     await refresh();
   });
 }
+const reader = createReader({
+  el,
+  button,
+  record,
+  api,
+  date,
+  notify,
+  reload: () => {
+    snapshot = "";
+    refresh();
+  },
+});
+const inspector = createInspector({
+  el,
+  button,
+  record,
+  metrics,
+  date,
+  stamp,
+  api,
+  states,
+  notify,
+  refresh: () => {
+    snapshot = "";
+    refresh();
+  },
+});
 function feed() {
   if (view === "chat") {
     if (!state.demo)
@@ -280,25 +312,8 @@ function feed() {
             ),
           ];
   }
-  if (view === "trace") {
-    const output = [];
-    for (const event of [...state.trace].reverse()) {
-      const node = record(
-        event.event,
-        stamp(event.at) + "  ·  " + (event.run || event.sid),
-      );
-      node.append(el("pre", JSON.stringify(event.payload, null, 2)));
-      output.push(node);
-    }
-    return output.length
-      ? output
-      : [
-          blank(
-            "暂无执行记录",
-            "发出第一条消息后，时间线会记录任务从接收到完成的过程。",
-          ),
-        ];
-  }
+  if (view === "trace") return inspector.list(state.events);
+  if (view === "service") return inspector.service(state.service);
   if (view === "jobs") {
     const background = state.background.map((b) => {
       const note = b.branches
@@ -319,6 +334,11 @@ function feed() {
               j.due ? "下次执行 " + date(j.due) : "等待匹配事件",
             );
             node.append(
+              operation(j.paused ? "恢复计划" : "暂停计划", "schedule", {
+                id: j.id,
+                sid: j.sid,
+                action: j.paused ? "resume" : "pause",
+              }),
               operation("取消任务", "cancel", { sid: j.sid, id: j.id }),
             );
             return node;
@@ -333,22 +353,8 @@ function feed() {
   }
   if (view === "stories") return storiesView();
   if (view === "wiki") {
-    const nodes = state.pages.map((p) => {
-      const node = record(
-        p.name,
-        p.kind + " · v" + p.version + "  ·  " + date(p.updated),
-        p.preview,
-      );
-      node.append(
-        button("阅读全文", async () => {
-          const data = await api(
-            "/api/page?sid=" + encodeURIComponent(p.sid) + "&key=" + p.key,
-          );
-          node.querySelector("p").textContent = data.text;
-        }),
-      );
-      return node;
-    });
+    if (state.hits) return reader.results(sid, state.hits);
+    const nodes = state.pages.map((p) => reader.preview(sid, p));
     for (const p of state.proposals)
       nodes.unshift(
         record(
@@ -559,10 +565,7 @@ function statsView(report) {
     output.push(
       histogram(
         "回答反馈",
-        ["解决", "部分解决", "未解决"].map((name, i) => [
-          name,
-          report.ratings[i],
-        ]),
+        report.ratingNames.map((name, i) => [name, report.ratings[i]]),
       ),
     );
   output.push(
@@ -644,6 +647,10 @@ function render() {
       ? "本地演示"
       : state.ws;
   $("#identity").hidden = !state.demo;
+  $("#knowledge-filter").hidden = view !== "wiki";
+  $("#timeline-filter").hidden = view !== "trace";
+  if (view === "service")
+    $("#subtitle").textContent = "整个服务 · 各项记录按最近成功时间显示";
   $("#compose").hidden = !state.demo || view !== "chat";
   $("#remote").hidden = !state.rooms.some((r) => r.sid === sid && r.manual);
   for (const b of document.querySelectorAll("nav button"))
@@ -704,6 +711,9 @@ async function refresh() {
       next.report = await api(
         "/api/stats?sid=" + encodeURIComponent(sid) + "&days=" + statsDays,
       );
+    if (current === "trace") next.events = await inspector.load(sid);
+    if (current === "wiki") next.hits = await reader.search(sid);
+    if (current === "service") next.service = await api("/api/service");
     if (current !== view) return;
     if (requested !== sid) return;
     if (!sid && (next.demo || next.sessions.length)) {

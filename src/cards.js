@@ -194,6 +194,35 @@ export function modelPicker(session, models) {
 }
 export function ballot(p) {
   const done = p.state === "done";
+  if (p.kind === "rating" && p.mode === "once") {
+    const pieces = [md(safe(p.question))];
+    if (done) {
+      const record = p.recent[0];
+      pieces.push(
+        md(
+          "<at id=" +
+            record.who +
+            "></at> 选择了 **" +
+            safe(record.option) +
+            "**",
+        ),
+      );
+    } else {
+      const options = p.options.map((label, i) =>
+        button(label, p.id, "vote:" + i),
+      );
+      pieces.push(
+        ...buttons(options.slice(0, 2)),
+        ...buttons(options.slice(2)),
+      );
+    }
+    return card(
+      done ? "感谢反馈" : "这次结论对你有帮助吗？",
+      done ? "green" : "grey",
+      pieces,
+      p.category,
+    );
+  }
   if (p.kind === "sop") {
     const name =
       {

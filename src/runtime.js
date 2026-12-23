@@ -1,3 +1,4 @@
+import { invite } from "./feedback.js";
 import { offerChoice } from "./intent.js";
 import { reminderAnswer } from "./reminders.js";
 import { selection, cutoff } from "./plans.js";
@@ -447,6 +448,8 @@ export class Runtime {
         step("从上次保存的位置继续");
       } else {
         slot.files = await this.addContext(input);
+        if (slot.files.some((x) => x.mime?.startsWith("image/")))
+          engine.checks.mark("picture");
         const user = prompt(input, slot.files);
         slot.history.push(user);
         slot.messages = [
@@ -484,6 +487,7 @@ export class Runtime {
           r.answer,
           "answer:" + (input.deliveryKey || input.key),
         );
+        if (r.tokens > 0 && r.answerIds.length) engine.checks.mark("model");
       }
       db.transaction(() => {
         if (r.state === "done" && input.review)
@@ -506,28 +510,7 @@ export class Runtime {
         slot.checkpoint.clear();
         save();
       });
-      if (
-        r.feedback &&
-        r.state === "done" &&
-        r.source === "chat" &&
-        !r.quiet &&
-        now() - db.get("feedbackAt", sid, 0) > 7200000
-      ) {
-        await delivery.soft(sid, async () => {
-          await engine.ask(r, {
-            kind: "rating",
-            question: r.feedback,
-            category: r.subject || "综合",
-            run: r.id,
-            questionIds: r.keys
-              .filter((key) => key.startsWith("msg:"))
-              .map((key) => key.slice(4)),
-            answerIds: r.answerIds,
-            options: ["已解决", "部分解决", "未解决"],
-          });
-          db.put("feedbackAt", sid, now());
-        });
-      }
+      await delivery.soft(sid, () => invite(engine, r));
     } catch (e) {
       slot.accepting = false;
       r.state = stop.signal.aborted ? "stopped" : "failed";

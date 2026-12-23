@@ -25,6 +25,7 @@
         <button data-view="stories">需求</button>
         <button data-view="usage">统计</button>
         <button data-view="trace">执行记录</button>
+        <button data-view="service">接入检查</button>
       </nav>
       <div id="connection">连接中</div>
     </header>
@@ -56,6 +57,35 @@
           <button id="remote" hidden>接管浏览器</button
           ><button id="download">导出记录</button>
         </div>
+        <form id="timeline-filter" hidden>
+          <input
+            type="search"
+            id="phrase"
+            aria-label="检索执行记录"
+            placeholder="搜索提问、工具或轮次"
+            maxlength="240"
+          />
+          <select id="topic" aria-label="事件类型">
+            <option value="">所有事件</option>
+            <option value="messages">消息</option>
+            <option value="tools">工具</option>
+            <option value="jobs">后台任务</option>
+            <option value="warnings">异常</option>
+          </select>
+          <label><input type="checkbox" id="global-events" />跨会话</label>
+          <button class="primary">检索</button>
+        </form>
+        <form id="knowledge-filter" hidden>
+          <input
+            type="search"
+            id="knowledge-query"
+            aria-label="搜索知识库"
+            placeholder="搜索标题、段落或手册内容"
+            maxlength="260"
+          />
+          <button class="primary">搜索</button>
+          <button type="reset">重置</button>
+        </form>
         <div id="feed" aria-live="polite"></div>
         <section id="compose">
           <div id="chips"></div>
@@ -78,6 +108,20 @@
         <div id="activity"></div>
       </aside>
     </div>
+    <dialog id="reader" aria-labelledby="reader-title">
+      <div class="execution-head">
+        <h2 id="reader-title">知识详情</h2>
+        <form method="dialog"><button>关闭阅读</button></form>
+      </div>
+      <div id="reader-content"></div>
+    </dialog>
+    <dialog id="execution" aria-labelledby="execution-title">
+      <div class="execution-head">
+        <h2 id="execution-title">本轮详情</h2>
+        <form method="dialog"><button>关闭详情</button></form>
+      </div>
+      <div id="execution-info"></div>
+    </dialog>
     <dialog id="login">
       <form id="unlock">
         <h2>本机控制台</h2>

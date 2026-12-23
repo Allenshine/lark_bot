@@ -1,3 +1,5 @@
+import { choices, feedbackTotals } from "./feedback.js";
+import { revisions, compare, printChanges } from "./knowledge-history.js";
 import { issue, invalidate } from "./console-access.js";
 import { reviewFlow } from "./review-flow.js";
 import { rollup, statsText, chart } from "./insights.js";
@@ -130,6 +132,9 @@ export async function command(e, m, s) {
     }
     case "/story":
       return e.stories.command(m, arg, reply);
+    case "/check":
+    case "/验收":
+      return e.checks.chatTest(m);
     case "/start":
     case "/help":
       return show(
@@ -353,16 +358,7 @@ export async function command(e, m, s) {
       if (["on", "off"].includes(a)) db.put("quiet", chat, a === "on");
       return reply("群静默模式 " + (db.get("quiet", chat) ? "开启" : "关闭"));
     case "/onboard":
-      admin();
-      if (arg === "off") db.delete("onboard", "global");
-      else
-        db.put(
-          "onboard",
-          "global",
-          requireText(arg, "/onboard 新入群时执行的任务"),
-        );
-      return reply("入群动作已更新");
-
+      return e.welcome.command(m, arg, reply);
     case "/ack": {
       if (a === "update") {
         const ids = members(rest.join(" "), m);
@@ -627,17 +623,16 @@ export async function command(e, m, s) {
           ].join("\n\n"),
         );
       }
-      const votes = panels.flatMap((x) => Object.values(x.votes));
+      const { totals, legacy } = feedbackTotals(panels);
       return show(
         "近期评价",
         "共 " +
           panels.length +
           " 次邀请，收到 " +
-          votes.length +
+          (totals.reduce((a, b) => a + b, 0) + legacy) +
           " 条反馈\n" +
-          ["已解决", "部分解决", "未解决"]
-            .map((v, i) => v + " " + votes.filter((n) => n === i).length)
-            .join("\n"),
+          choices.map((v, i) => v + " " + totals[i]).join("\n") +
+          (legacy ? "\n旧版部分解决 " + legacy : ""),
       );
     }
     case "/remember":
@@ -668,6 +663,36 @@ export async function command(e, m, s) {
             .map((p) => p.key + " · " + p.name + " v" + p.version)
             .join("\n") || "暂无知识条目",
         );
+      if (a === "versions")
+        return reply(
+          revisions(library, sid, b)
+            .map(
+              (x) =>
+                "v" +
+                x.version +
+                " · " +
+                formatTime(x.updated, config.TIME_ZONE) +
+                " · " +
+                x.length +
+                " 字",
+            )
+            .join("\n"),
+        );
+      if (a === "diff")
+        return reply(printChanges(compare(library, sid, b, ...rest)));
+      if (a === "topics") {
+        admin();
+        const page = library.pin(m, b, rest[0]);
+        return reply(
+          rest[0] === "on"
+            ? "本群各话题可读取 " +
+                page.name +
+                " v" +
+                page.version +
+                "。新版本需再次开启。"
+            : "已关闭话题共享。",
+        );
+      }
       if (a === "remove") {
         admin();
         library.remove(sid, b);
@@ -684,7 +709,23 @@ export async function command(e, m, s) {
       return reply(
         library
           .search(sid, requireText(arg))
-          .map((p) => "**" + p.title + "**\n" + p.excerpt)
+          .map(
+            (p) =>
+              "**" +
+              p.title +
+              "** · v" +
+              p.version +
+              " · 第 " +
+              p.line +
+              " 行" +
+              (p.heading ? " · " + p.heading : "") +
+              "\n" +
+              p.excerpt +
+              "\n查看原文 /wiki " +
+              p.key +
+              " " +
+              p.version,
+          )
           .join("\n\n") || "没有匹配条目",
       );
     case "/files":

@@ -29,6 +29,7 @@ test(
     page.setDefaultTimeout(7000);
     const setup = async (text) => send(text, { chat: "studio" });
     await setup("核对下周计划");
+    await setup("/remember 交付方案 | 周二内部体验");
     await setup("/remember 交付方案 | 周三开放体验");
     await setup("/story new " + db.list("page")[0].key);
     const s = db.list("story")[0];
@@ -52,14 +53,48 @@ test(
     await seen("中位耗时");
     await click("近 30 天");
     await seen("已回答 1 / 1");
+    await click("接入检查");
+    await seen("本次已观察到");
+    await seen("群内 @");
+    await click("执行记录");
+    await seen("事件字段");
+    await page.locator("#phrase").fill("下周计划");
+    await click("检索");
+    await seen("核对下周计划");
+    await page.getByRole("button", { name: "查看本轮" }).first().click();
+    await page.getByText("本轮详情").waitFor({ state: "visible" });
+    await page
+      .locator("#execution")
+      .getByText("原始请求")
+      .waitFor({ state: "visible" });
+    await click("关闭详情");
     await click("知识库");
     await seen("交付方案");
+    await page.locator("#knowledge-query").fill("开放体验");
+    await click("搜索");
+    await click("定位原文");
+    await click("与上一版对比");
+    await page
+      .locator(".change-remove")
+      .getByText("周二内部体验")
+      .waitFor({ state: "visible" });
+    await page
+      .locator(".change-add")
+      .getByText("周三开放体验")
+      .waitFor({ state: "visible" });
+    await click("关闭阅读");
+    await click("重置");
     await click("会话");
     await page.locator("#text").fill("/ack 请确认进度");
     await page.locator("#text").press("Enter");
     await click("我已确认");
     await seen("确认已完成");
     await page.setViewportSize({ width: 390, height: 844 });
+    await click("接入检查");
+    await seen("本次已观察到");
+    assert.ok(
+      await page.locator("body").evaluate((e) => e.scrollWidth <= innerWidth),
+    );
     await click("统计");
     await seen("中位耗时");
     assert.equal(
