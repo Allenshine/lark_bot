@@ -1,3 +1,4 @@
+import { documentText } from "./file-text.js";
 import { id, hash, now, clean } from "./store.js";
 
 const safePath = /^[\p{L}\d._-]+(?:\/[\p{L}\d._-]+)*$/u;
@@ -55,9 +56,7 @@ export async function readSource(engine, s, transport = fetch) {
   if (s.kind === "doc") return engine.port.document(s.ref);
   if (s.kind === "file") {
     const bytes = await engine.tools.read(s.sid, s.ref);
-    if (bytes.length > 80000 || bytes.includes(0))
-      throw Error("仅支持 80 KB 以内文本附件");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return documentText(s.ref, bytes);
   }
   const { repo, path } = gitPath(s.ref);
   const read = (p) => github(engine.config, repo, p, transport);

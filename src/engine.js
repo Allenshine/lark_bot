@@ -1,3 +1,4 @@
+import { updateAccount } from "./account.js";
 import { recordRating } from "./feedback.js";
 import { ConnectionCheck } from "./connection-check.js";
 import { address, clean, clip, id, now, uid } from "./store.js";
@@ -513,7 +514,9 @@ export class Engine {
       now() - p.created > 14 * 86400000
     )
       return false;
-    if (p.kind === "model") {
+    if (["account", "usage"].includes(p.kind)) {
+      if (p.speaker !== who) return false;
+    } else if (p.kind === "model") {
       if (!updatePicker(this, p, who, key)) return false;
     } else if (p.kind === "ack") {
       if (!acceptSeat(p, who, key)) return false;
@@ -527,6 +530,11 @@ export class Engine {
       }
     }
     const changed = db.transaction(() => {
+      if (
+        ["account", "usage"].includes(p.kind) &&
+        !updateAccount(this, p, who, key)
+      )
+        return false;
       if (
         p.kind === "sop" &&
         !this.handbook.decide(p, who, Number(key.slice(5)))
@@ -590,7 +598,10 @@ export class Engine {
         }
       }
       for (const p of db.list("panel", sid, -1)) {
-        if (p.state === "open" && ["choice", "model", "ack"].includes(p.kind))
+        if (
+          p.state === "open" &&
+          ["choice", "model", "ack", "account", "usage"].includes(p.kind)
+        )
           db.put("panel", p.id, { ...p, state: "cancelled" });
       }
       db.run(

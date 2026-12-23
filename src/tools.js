@@ -1,3 +1,4 @@
+import { filePreview } from "./file-text.js";
 import { PullRequests } from "./repository.js";
 import { imageType } from "./media.js";
 import { worksheet } from "./worksheet.js";
@@ -131,11 +132,11 @@ export class Tools {
         file,
         mime,
         preview:
-          item.kind === "image" && !mime
-            ? "图片损坏或格式不支持，请重新发送图片。"
-            : /\.(md|txt|csv|log|json|js|ts|py)$/i.test(name)
-              ? clip(data.toString("utf8"), 5000)
-              : "",
+          item.kind === "image"
+            ? mime
+              ? ""
+              : "图片损坏或格式不支持，请重新发送图片。"
+            : await filePreview(name, data),
       });
     }
     return files;

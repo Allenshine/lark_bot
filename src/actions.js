@@ -1,3 +1,4 @@
+import { readPortion } from "./file-text.js";
 import { chart } from "./insights.js";
 import { z } from "zod";
 import { clip, id } from "./store.js";
@@ -44,8 +45,11 @@ export function catalog(engine, run, signal, step, child = false) {
     library.read(sid, key),
   );
   add("files", "列出会话工作目录中的附件和产物", {}, () => tools.list(sid));
-  add("read_file", "读取当前会话的文本文件", { name: str }, async ({ name }) =>
-    clip((await tools.read(sid, name)).toString("utf8"), 12000),
+  add(
+    "read_file",
+    "读取当前会话的文本、PDF 或 Office 文件，按段读取，从 1 开始",
+    { name: str, part: z.number().int().positive().optional() },
+    async ({ name, part }) => readPortion(tools, sid, name, part),
   );
   add("tasks", "查看当前会话的后台任务", {}, () =>
     jobs

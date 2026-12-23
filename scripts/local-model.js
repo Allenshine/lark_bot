@@ -1,3 +1,4 @@
+import { zipSync, strToU8 } from "fflate";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +106,41 @@ try {
   assert.equal(bell.source, "clock");
   assert.equal(bell.answer, "⏰ 提醒你，喝水");
   console.log("到期提醒已送达原会话");
+  const data = Buffer.from(
+    zipSync({
+      "word/document.xml": strToU8(
+        "<w:document><w:p><w:t>场地预订确认。读书会的房间号是 502，请提前到场。</w:t></w:p></w:document>",
+      ),
+    }),
+  );
+  port.download = async () => data;
+  await engine.message(
+    message(
+      {
+        zh_cn: {
+          content: [
+            [
+              { tag: "text", text: "读书会房间号是多少？只给出数字。" },
+              { tag: "file", file_name: "场地确认.docx", file_key: "booking" },
+            ],
+          ],
+        },
+      },
+      { chat: "documents", type: "post" },
+    ),
+  );
+  await engine.drain();
+  const doc = db.list("run", "documents")[0];
+  console.log(
+    JSON.stringify({
+      chat: "documents",
+      state: doc.state,
+      answer: doc.answer?.slice(0, 100),
+      tokens: doc.tokens,
+    }),
+  );
+  assert.equal(doc.state, "done");
+  assert.match(doc.answer, /502/);
 } finally {
   await engine.stop();
   db.close();

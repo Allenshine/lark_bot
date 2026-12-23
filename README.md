@@ -95,9 +95,11 @@ npm run test:local
 # 视觉模型和本机 Chrome 的独立测试
 npm run test:vision
 npm run test:ui
+# 组合测试需要本机多模态模型
+LOCAL_MODEL=qwen3.5:0.8b npm run test:journey
 ```
 
-`npm test` 使用临时数据库、模拟飞书、官方事件分发器和本地 HTTP / WebSocket 服务，无需飞书密钥。`npm run test:local` 另走真实本地模型，用一条话题消息检查回答、路由和用量。真实租户中的卡片显示、权限、事件送达和资源访问需要按接入步骤验证。
+`npm test` 使用临时数据库、模拟飞书、官方事件分发器和本地 HTTP / WebSocket 服务，无需飞书密钥。`npm run test:local` 另走真实本地模型，检查话题问答、摘要、选择卡、提醒、文档和用量。`npm run test:journey` 把官方 SDK 的二进制事件、卡片点击、消息去重、话题、图片和本机模型连在一起。该测试使用本机模拟的飞书服务端。真实租户中的卡片显示、权限、事件送达和资源访问需要按接入步骤验证。
 
 ## 使用边界
 

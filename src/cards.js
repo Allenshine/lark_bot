@@ -193,6 +193,7 @@ export function modelPicker(session, models) {
   );
 }
 export function ballot(p) {
+  if (p.kind === "account" || p.kind === "usage") return accountCard(p);
   const done = p.state === "done";
   if (p.kind === "rating" && p.mode === "once") {
     const pieces = [md(safe(p.question))];
@@ -406,4 +407,118 @@ export function welcome() {
     ),
     md("发送 `/help` 查看指令，`/usage` 查看用量。"),
   ]);
+}
+
+function accountCard(p) {
+  const a = p.account;
+  const act = (name, label, accent = false) =>
+    button(
+      label,
+      p.id,
+      "account:" + p.revision + ":" + name,
+      accent ? "primary_filled" : "default",
+    );
+  const lead = md(
+    "**" +
+      safe(a.model) +
+      "** · " +
+      a.source +
+      (a.sponsored ? " · 正在赞助本会话" : ""),
+  );
+  if (p.kind === "usage") {
+    const info = a.usage;
+    const pieces = [
+      lead,
+      { tag: "hr" },
+      md(
+        "**" +
+          info.total.toLocaleString() +
+          " tokens**\n输入 " +
+          info.input +
+          " · 输出 " +
+          info.output +
+          " · 缓存 " +
+          info.cached,
+      ),
+      md(
+        "个人承担 **" +
+          a.paid.toLocaleString() +
+          "** · 其中为他人承担 " +
+          a.sponsoredTokens.toLocaleString(),
+      ),
+    ];
+    if (a.limit)
+      pieces.push(
+        md(
+          "本月个人额度消耗 " +
+            a.monthUsage.toLocaleString() +
+            " / " +
+            a.limit.toLocaleString(),
+        ),
+      );
+    if (a.models.length)
+      pieces.push(
+        fold(
+          "按模型查看",
+          a.models
+            .map(
+              (x) =>
+                safe(x.model) +
+                " · " +
+                x.tokens.toLocaleString() +
+                (x.price == null ? "" : " · 估算 " + x.price.toFixed(4)),
+            )
+            .join("\n"),
+        ),
+      );
+    pieces.push(
+      ...buttons([
+        act("today", "今天", a.range === "today"),
+        act("7d", "近七天", a.range === "7d"),
+        act("period", "本月", a.range === "period"),
+      ]),
+      ...buttons([
+        act("all", "全部记录", a.range === "all"),
+        act("reload", "刷新"),
+      ]),
+    );
+    return card(
+      "我的用量 · " + a.period,
+      "blue",
+      pieces,
+      "按请求人统计，所有来源合计",
+    );
+  }
+  if (p.confirm)
+    return card("确认赞助本会话", "orange", [
+      lead,
+      md(
+        "确认后，本会话所有成员的后续模型请求将消耗你的个人额度。发送 `/sponsor off` 可以解除赞助。",
+      ),
+      ...buttons([act("accept", "确认赞助", true), act("reload", "暂不赞助")]),
+    ]);
+  const actions = [act("reload", "刷新状态")];
+  const body = [
+    lead,
+    md(
+      "个人密钥 · " +
+        (a.connected ? "已绑定" : "未绑定") +
+        "\n个人偏好 · " +
+        (a.personal ? "使用个人额度" : "使用团队额度"),
+    ),
+  ];
+  if (a.connected) {
+    if (!a.personal) actions.unshift(act("personal", "启用个人额度", true));
+    else if (!a.enforced) actions.unshift(act("team", "切回团队额度"));
+    if (a.canSponsor) actions.push(act("sponsor", "赞助本会话"));
+  } else
+    body.push(
+      md(
+        "先在主机配置个人密钥引用，再发送 `/agentplan bind`。请勿将密钥发到聊天。",
+      ),
+    );
+  if (a.sponsored) actions.push(act("release", "解除赞助"));
+  if (a.enforced) body.push(md("管理员要求使用个人额度。"));
+  body.push(...buttons(actions));
+  return card("模型额度", "blue", body, "仅发起人可以修改自己的设置");
 }

@@ -1,9 +1,11 @@
+import { readPortion } from "./file-text.js";
+import { account } from "./account.js";
 import { choices, feedbackTotals } from "./feedback.js";
 import { revisions, compare, printChanges } from "./knowledge-history.js";
 import { issue, invalidate } from "./console-access.js";
 import { reviewFlow } from "./review-flow.js";
 import { rollup, statsText, chart } from "./insights.js";
-import { preference, pick, selection, setPreference, cutoff } from "./plans.js";
+import { preference, pick, selection, setPreference } from "./plans.js";
 import { clip, now, address } from "./store.js";
 import { requirements, reviseSeats, pollConfig, marks } from "./decisions.js";
 import { note } from "./cards.js";
@@ -53,24 +55,6 @@ function requireText(text, hint) {
 function members(text, m) {
   const found = text.match(/\bou_[a-zA-Z0-9_]+\b/g) || [];
   return [...new Set([...m.people, ...found])].slice(0, 16);
-}
-function summary(lines) {
-  const count = (field) => lines.reduce((a, b) => a + b[field], 0);
-  return (
-    "**" +
-    (count("input") + count("output")).toLocaleString() +
-    " tokens**\n输入 " +
-    count("input") +
-    " · 输出 " +
-    count("output") +
-    " · 缓存 " +
-    count("cached") +
-    "\n" +
-    lines
-      .slice(0, 10)
-      .map((x) => [x.day, x.model, x.input + x.output].join("  "))
-      .join("\n")
-  );
 }
 function split(s) {
   return s.split("|").map((v) => v.trim());
@@ -255,17 +239,9 @@ export async function command(e, m, s) {
       else save({ model: value });
       return reply("已选择 " + value + "，下轮生效");
     }
-    case "/usage": {
-      const from = cutoff(a || "period", now(), config.TIME_ZONE);
-      const paid = db.totals({ payer: speaker, from });
-      return show(
-        "我的用量",
-        summary(db.totals({ speaker, from })) +
-          "\n\n个人承担 " +
-          paid.reduce((sum, x) => sum + x.input + x.output, 0) +
-          " tokens（含赞助）",
-      );
-    }
+    case "/usage":
+      await account(e, m, "usage", a || "period");
+      return true;
     case "/sponsor": {
       if (m.dm) throw Error("私聊请使用 /agentplan on");
       if (a === "on") {
@@ -281,9 +257,8 @@ export async function command(e, m, s) {
         save({ sponsor: null });
         return reply("已解除赞助");
       }
-      return reply(
-        s.sponsor ? "当前由 " + s.sponsor + " 赞助" : "当前没有赞助人",
-      );
+      await account(e, m, "account");
+      return true;
     }
     case "/agentplan": {
       const bound = config.personal.has(speaker);
@@ -325,18 +300,8 @@ export async function command(e, m, s) {
           "请使用 /agentplan bind 检查绑定，再发送 /agentplan on 启用个人额度。请勿在群里发送密钥。",
         );
       }
-      return show(
-        "额度模式",
-        "会话使用" +
-          (s.sponsor
-            ? "赞助"
-            : preference(e, speaker).enabled
-              ? "个人"
-              : "团队") +
-          "额度\n个人密钥" +
-          (bound && !db.get("unbound", speaker) ? "已配置" : "未绑定") +
-          "\n/agentplan on · off · bind · logout\n/sponsor on · off",
-      );
+      await account(e, m, "account");
+      return true;
     }
     case "/admin": {
       admin();
@@ -728,6 +693,17 @@ export async function command(e, m, s) {
           )
           .join("\n\n") || "没有匹配条目",
       );
+    case "/read": {
+      const section = await readPortion(e.tools, sid, a, b);
+      return reply(
+        "第 " +
+          section.part +
+          " / " +
+          section.total +
+          " 段\n\n" +
+          (section.text || "文件中没有可复制文字"),
+      );
+    }
     case "/files":
       return reply((await e.tools.list(sid)).join("\n") || "工作目录为空");
     case "/export": {

@@ -1,0 +1,208 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as wait } from "node:timers/promises";
+import { peer, transmit } from "./loopback.js";
+import { fixture, message, click } from "./fixtures.js";
+import { Models } from "../src/models.js";
+import { Feishu } from "../src/feishu.js";
+import { uid } from "../src/store.js";
+import { postSummary } from "../src/typography.js";
+import { swatch } from "./picture.js";
+
+const sendKind = "im.message.receive_v1";
+const clickKind = "card.action.trigger";
+
+async function bot(t) {
+  const url = new URL(process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1");
+  if (
+    url.hostname !== "127.0.0.1" ||
+    url.protocol !== "http:" ||
+    url.username ||
+    url.password
+  )
+    throw Error("仅支持本地模型");
+  const simulator = {
+    demo: false,
+    FEISHU_APP_ID: "cli_" + "0".repeat(16),
+    FEISHU_APP_SECRET: "A".repeat(32),
+    AI_KEY: "local",
+    AI_BASE_URL: url.href,
+    MODELS: [process.env.LOCAL_MODEL || "qwen3.5:0.8b"],
+  };
+  let models;
+  const { engine, config, db } = await fixture(
+    t,
+    (ctx) => models.respond(ctx),
+    simulator,
+  );
+  models = new Models(config);
+  const { waiting, httpInstance } = await peer(t);
+  const posts = [],
+    edits = [],
+    reactions = [],
+    recalled = [],
+    ids = new Set();
+  const port = new Feishu(config, async (raw, options) => {
+    const url = new URL(raw);
+    const path = url.pathname;
+    const data = options.body ? JSON.parse(options.body) : {};
+    const success = (body) => Response.json({ code: 0, data: body });
+    if (path.includes("/auth/"))
+      return Response.json({
+        code: 0,
+        tenant_access_token: "fake",
+        expire: 3600,
+      });
+    assert.equal(options.headers.Authorization, "Bearer fake");
+    if (path.endsWith("/bot/v3/info"))
+      return Response.json({ code: 0, bot: { open_id: "assistant" } });
+    if (path.endsWith("/members"))
+      return success({
+        items: [{ member_id: "owner" }, { member_id: "guest" }],
+      });
+    if (path.includes("/chats/"))
+      return success({ name: "测试群", chat_mode: "group" });
+    if (path.includes("/resources/"))
+      return new Response(swatch(255, 0, 0), {
+        headers: { "content-type": "image/png" },
+      });
+    if (path.endsWith("/reactions")) {
+      reactions.push(data.reaction_type.emoji_type);
+      return success({ reaction_id: uid() });
+    }
+    if (options.method === "DELETE") {
+      recalled.push(path);
+      return success({});
+    }
+    if (options.method === "PATCH") {
+      edits.push({ path, body: JSON.parse(data.content) });
+      return success({});
+    }
+    if (options.method === "GET") return success({ items: [] });
+    assert.ok(!ids.has(data.uuid));
+    ids.add(data.uuid);
+    const mid = "local-" + uid();
+    posts.push({
+      mid,
+      body: JSON.parse(data.content),
+      path,
+      thread: !!data.reply_in_thread,
+      type: data.msg_type,
+      dest: data.receive_id,
+    });
+    return success({ message_id: mid, chat_id: data.receive_id || "studio" });
+  });
+  engine.port = port;
+  engine.delivery.port = port;
+  t.after(() => port.close());
+  await port.connect((kind, e) => engine.receive(kind, e), httpInstance);
+  const [socket] = await waiting;
+  await port.ready;
+  async function event(kind, data) {
+    const ack = await transmit(socket, kind, data);
+    await Promise.all([...engine.handlers.values()]);
+    await engine.drain();
+    assert.equal(db.list("dead").length, 0);
+    return ack;
+  }
+  const say = (raw, opts) =>
+    event(sendKind, message(raw, { chat: "studio", ...opts }));
+  return { say, event, engine, db, posts, edits, reactions, recalled };
+}
+test(
+  "group mention, topic, image, action callback, timer and delivery receipts over a local SDK connection with real inference",
+  { timeout: 120000 },
+  async (t) => {
+    const { say, event, engine, db, posts, edits, reactions, recalled } =
+      await bot(t);
+    const topic = { root: "topic-a", thread: "thread-a" };
+    await say("普通消息", { mention: false });
+    assert.equal(posts.length, 0);
+    await say("@_bot", { mid: "empty" });
+    assert.deepEqual(reactions, ["WHAT"]);
+    const input = message("@_bot 只回复数字，7 加 8 是多少？", {
+      chat: "studio",
+      mid: "first",
+    });
+    await event(sendKind, input);
+    await event(sendKind, input);
+    assert.equal(db.list("run", "studio").length, 1);
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].type, "interactive");
+    assert.equal(posts[1].type, "post");
+    assert.match(postSummary(posts[1].body), /15/);
+    assert.ok(posts.every((x) => x.dest === "studio" && !x.thread));
+    assert.ok(edits.some((x) => x.body.header.template === "green"));
+    await say("@_bot /验收", topic);
+    const probe = db.list("probe")[0];
+    assert.ok((await event(clickKind, click(probe, "connect-test"))).toast);
+    assert.ok(db.get("probe", probe.id).clicked);
+    await say(
+      "@_bot 帮我发一个选择卡，问我选择什么时间，选项是今天和明天",
+      topic,
+    );
+    const panel = db.list("panel")[0];
+    assert.equal(panel.sid, "studio/topic-a");
+    await event(clickKind, click(panel, "vote:1"));
+    await event(clickKind, click(panel, "vote:1"));
+    assert.equal(
+      db.list("run", panel.sid).filter((x) => x.source === "callback").length,
+      1,
+    );
+    const result = db.list("run", panel.sid)[0];
+    assert.equal(result.state, "done");
+    assert.ok(result.tokens > 0);
+    assert.ok(
+      posts
+        .slice(2)
+        .every((x) => x.path.endsWith("/topic-a/reply") && x.thread),
+    );
+    const picture = {
+      zh_cn: {
+        content: [
+          [{ tag: "text", text: "请只回答整张图的颜色" }],
+          [{ tag: "img", image_key: "sample" }],
+        ],
+      },
+    };
+    await say(picture, { ...topic, type: "post", root: "topic-b" });
+    assert.match(db.list("run", "studio/topic-b")[0].answer, /红|red/i);
+    const start = posts.length;
+    await say("@_bot 1秒后提醒我交付测试报告", { mid: "last" });
+    await wait(1100);
+    await engine.jobs.tick();
+    await engine.drain();
+    assert.ok(recalled.some((x) => x.endsWith(posts[0].mid)));
+    const bell = posts.slice(start).filter((x) => x.type === "post");
+    assert.equal(bell.length, 2);
+    assert.match(postSummary(bell[1].body), /交付测试报告/);
+    const snap = engine.checks.snapshot();
+    const keys = snap.checks.filter((x) => x.current).map((x) => x.key);
+    for (const key of [
+      "mention",
+      "message",
+      "card",
+      "refresh",
+      "model",
+      "picture",
+      "reply",
+      "replyInThread",
+      "check",
+      "click",
+      "emoji",
+      "topic",
+    ])
+      assert.ok(keys.includes(key), key);
+    assert.ok(!keys.includes("direct"));
+    t.diagnostic(
+      JSON.stringify({
+        provider: "local simulator",
+        model: engine.config.MODELS[0],
+        messages: posts.length,
+        updates: edits.length,
+        reactions: reactions.length,
+        checks: keys.length,
+      }),
+    );
+  },
+);

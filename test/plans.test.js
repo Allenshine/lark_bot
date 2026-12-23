@@ -109,3 +109,64 @@ test("usage range honors the configured time zone, including DST transitions", (
   assert.equal(cutoff("all", t, "Asia/Shanghai"), 0);
   assert.throws(() => cutoff("annual", t, "Asia/Shanghai"));
 });
+
+test("interactive usage separates paid from requested, and stale account cards cannot accept a sponsorship", async (t) => {
+  const { send, db, engine } = await fixture(t, async () => response(), {
+    personal: new Map([["guest", "private-credential"]]),
+    MONTHLY_LIMIT: 9999,
+  });
+  const opt = { user: "guest" };
+  await send("/agentplan", opt);
+  const p = db.list("panel")[0];
+  assert.equal(p.kind, "account");
+  assert.equal(JSON.stringify(p).includes("private-credential"), false);
+  assert.equal(
+    await engine.click(click(p, "account:0:sponsor", "owner")),
+    false,
+  );
+  assert.equal(
+    await engine.click(click(p, "account:0:accept", "guest")),
+    false,
+  );
+  assert.equal(
+    await engine.click(click(p, "account:0:sponsor", "guest")),
+    true,
+  );
+  assert.equal(
+    await engine.click(click(p, "account:0:accept", "guest")),
+    false,
+  );
+  assert.equal(db.get("session", "team").sponsor, undefined);
+  assert.equal(await engine.click(click(p, "account:1:accept", "guest")), true);
+  assert.equal(db.get("session", "team").sponsor, "guest");
+  await send("评估");
+  await send("/usage", opt);
+  const q = db.list("panel")[0];
+  assert.equal(q.kind, "usage");
+  assert.equal(q.account.usage.total, 0);
+  assert.equal(q.account.sponsoredTokens, 16);
+  assert.equal(await engine.click(click(q, "account:0:today", "owner")), false);
+  assert.equal(await engine.click(click(q, "account:0:today", "guest")), true);
+  assert.equal(db.get("panel", q.id).account.range, "today");
+  assert.equal(
+    await engine.click(click(p, "account:2:release", "guest")),
+    true,
+  );
+  assert.equal(db.get("session", "team").sponsor, null);
+});
+test("unbinding a key stops even an already open sponsorship confirmation", async (t) => {
+  const { send, db, engine } = await fixture(t, async () => response(), {
+    personal: new Map([["guest", "not-real"]]),
+  });
+  await send("/sponsor", { user: "guest" });
+  const p = db.list("panel")[0];
+  assert.equal(
+    await engine.click(click(p, "account:0:sponsor", "guest")),
+    true,
+  );
+  await send("/agentplan logout", { user: "guest" });
+  assert.equal(
+    await engine.click(click(p, "account:1:accept", "guest")),
+    false,
+  );
+});
