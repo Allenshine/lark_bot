@@ -9,6 +9,8 @@ import { Library } from "./library.js";
 import { Runtime } from "./runtime.js";
 import { Delivery } from "./delivery.js";
 import { welcome } from "./cards.js";
+import { restoreInterrupted } from "./checkpoint.js";
+import { acceptSeat, completion, markVote } from "./decisions.js";
 import { command } from "./commands.js";
 
 export class Engine {
@@ -131,8 +133,18 @@ export class Engine {
       "SELECT * FROM queue WHERE state='active' ORDER BY seq",
     );
     for (const row of interrupted) {
+      if (
+        this.db.first("SELECT state FROM queue WHERE key=?", row.key)?.state !==
+        "active"
+      )
+        continue;
       const m = JSON.parse(row.body);
       const run = this.db.get("run", this.db.get("lastRun", m.sid, ""));
+      if (
+        run?.keys?.[0] === row.key &&
+        restoreInterrupted(this.db, run, row.attempts)
+      )
+        continue;
       if (run?.state === "running") {
         run.state = "stopped";
         run.end = now();
@@ -385,6 +397,7 @@ export class Engine {
     return "queued";
   }
   async reaction(data) {
+    if (this.db.get("proxy", data.message_id || "")) return;
     const person = data.user_id?.open_id;
     const out = this.db.get("out", data.message_id || "");
     if (
@@ -485,39 +498,37 @@ export class Engine {
       else return false;
       this.update(p.sid, { model: p.model, effort: p.effort });
     } else if (p.kind === "ack") {
-      const target =
-        key === "ack"
-          ? who
-          : p.proxy === who && key.startsWith("proxy:")
-            ? key.slice(6)
-            : null;
-      if (!p.people.includes(target) || p.votes[target]) return false;
-      p.votes[target] = who;
-      if (p.people.every((x) => p.votes[x])) p.state = "done";
+      if (!acceptSeat(p, who, key)) return false;
     } else {
       const n = Number(key.slice(5));
-      if (!/^vote:\d+$/.test(key) || !p.options[n] || p.votes[who] === n)
-        return false;
-      if (p.kind === "choice" && who !== p.speaker && !this.admin(who))
-        return false;
-      if (p.kind === "poll" && p.mode === "per-user" && who in p.votes)
-        return false;
-      p.votes[who] = n;
-      if (p.kind === "choice" || p.mode === "once") p.state = "done";
+      if (!/^vote:\d+$/.test(key) || !p.options[n]) return false;
+      if (p.kind === "choice") {
+        if (who !== p.speaker && !this.admin(who)) return false;
+        p.votes[who] = n;
+        p.state = "done";
+      }
     }
-    db.transaction(() => {
+    const changed = db.transaction(() => {
+      if (
+        ["poll", "rating"].includes(p.kind) &&
+        !markVote(db, p, who, Number(key.slice(5)))
+      )
+        return false;
       db.put("panel", p.id, p);
       db.log(p.sid, "card." + p.kind, { id: ref, who, key });
-      if (p.state === "done" && ["ack", "choice"].includes(p.kind)) {
-        const answer =
-          p.kind === "ack"
-            ? "已全员确认 " + JSON.stringify(p.votes)
-            : "用户选择了 " + p.options[p.votes[who]];
+      if (p.kind === "ack" && p.state === "done") db.enqueue(completion(p));
+      if (p.kind === "choice")
         db.enqueue(
-          wake(p, "callback", p.question + "\n" + answer, "panel:" + ref),
+          wake(
+            p,
+            "callback",
+            p.question + "\n用户选择了 " + p.options[p.votes[who]],
+            "panel:" + ref,
+          ),
         );
-      }
+      return true;
     });
+    if (!changed) return false;
     await delivery.update(p, config.MODELS);
     this.pump();
     return true;
@@ -535,6 +546,7 @@ export class Engine {
       ...previous,
       text: [previous.text, ...additions].join("\n"),
       key: "retry:" + run.id,
+      resuming: run.id,
       deliveryKey: previous.deliveryKey || previous.key,
       provenance: previous.provenance || previous.source,
       source: run.state === "failed" ? "retry" : "recover",

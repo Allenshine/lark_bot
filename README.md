@@ -24,6 +24,21 @@ LOCAL_AI_URL=http://127.0.0.1:11434/v1 LOCAL_MODEL=qwen3:0.6b PORT=4318 npm run 
 
 ## 接入自己的飞书应用
 
+### 在本机新建专用机器人
+
+已安装 Ollama 并启动本机模型服务时，可在没有 `.env.local` 或 `.env` 的干净目录运行以下命令。打开终端给出的飞书官方链接，由你本人查看权限并确认创建。请勿转发链接。
+
+```sh
+ollama pull qwen3.5:0.8b
+LOCAL_MODEL=qwen3.5:0.8b npm run setup
+npm run doctor
+npm start
+```
+
+注册只允许创建新应用。配置仅写入本机 `.env.local`，默认授权给创建者。若没有返回创建者标识，需在本地补齐管理员和允许使用的人员。默认模型服务地址为 `http://127.0.0.1:11434/v1`，可在运行 setup 时指定 `LOCAL_AI_URL` 和 `PORT`。首次接入只申请基础收发、群信息、表情和资源权限。按需要增开建群、文档和其他权限。确认应用在测试范围可用并核对长连接订阅后，直接在群里 @ 机器人。模型接口默认支持流式回答，可用 `STREAM=false` 关闭。
+
+### 手动配置已有专用应用
+
 1. 在[开放平台](https://open.feishu.cn/app)创建独立的企业自建应用，添加机器人能力。在测试范围内配置权限。应用身份对应机器人的访问范围。请勿使用其他应用的密钥。
 2. 用 `cp .env.example .env` 新建本地配置。填入 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`ADMIN_IDS`，管理员需使用该应用下的 open_id。建议首次试用时让 `ALLOWED_USERS` 只包含自己的 open_id。空白默认接受可向机器人发消息的用户。
 3. 配置模型。`AI_BASE_URL` 填到 `/v1` 层，`AI_KEY` 填服务密钥，`MODELS` 填逗号分隔的可用模型 ID。使用本地 Ollama 时可以设 `AI_BASE_URL=http://127.0.0.1:11434/v1`、`AI_KEY=local`、`MODELS=qwen3:0.6b`。云端模型会收到对话、相关知识与工具结果，按资料授权范围选择服务。
@@ -51,7 +66,7 @@ LOCAL_AI_URL=http://127.0.0.1:11434/v1 LOCAL_MODEL=qwen3:0.6b PORT=4318 npm run 
 | 保存和查找信息 | `/remember 发版时间 \| 周四下午`、`/search 发版` |
 | 查看和取消任务 | `/jobs`、`/cancel 编号` |
 | 会话诊断 | `/ops`、`/gateway`、`/quiet on` |
-| 查阅详细功能 | [命令与权限](docs/commands.md) · [运行、接口和恢复](docs/operations.md) |
+| 查阅详细功能 | [命令与权限](docs/commands.md) · [运行、接口和恢复](docs/operations.md) · [本机客户端](docs/client.md) |
 
 ## 验证
 

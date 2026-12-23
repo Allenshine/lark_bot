@@ -1,3 +1,4 @@
+import { BotApi } from "./bot-api.js";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -170,6 +171,7 @@ export function consoleServer(e) {
   const { config, db } = e;
   const secret = config.CONTROL_TOKEN || randomBytes(32).toString("hex");
   const clients = new WebSocketServer({ noServer: true, maxPayload: 262144 });
+  const botApi = new BotApi(e);
   const server = createServer(async (req, res) => {
     try {
       const local = "127.0.0.1:" + server.address().port;
@@ -206,6 +208,10 @@ export function consoleServer(e) {
       }
       if (req.headers.origin && req.headers.origin !== "http://" + local)
         return reply(res, 403, { error: "来源不匹配" });
+      if (path.startsWith("/api/bot/"))
+        return await botApi.handle(req, parsed, body, (code, data) =>
+          reply(res, code, data),
+        );
       const identity = auth(req, secret);
       const publicDemo =
         config.demo &&

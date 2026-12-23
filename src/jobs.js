@@ -60,7 +60,8 @@ export class Jobs {
       throw Error("每个会话最多 50 个后台任务");
     const { chat, root, sid, speaker, dm } = target;
     const job = {
-      id: id(),
+      id: params.id || id(),
+      direct: params.direct === true,
       chat,
       root,
       sid,
@@ -122,7 +123,12 @@ export class Jobs {
       ["doc", "review"].includes(j.kind) ? "watch" : j.kind,
       j.prompt + (details ? "\n" + clip(details, 6000) : ""),
       key,
-      { fresh: j.fresh, job: j.id, depth: j.depth || 0 },
+      {
+        fresh: j.fresh,
+        job: j.id,
+        depth: j.depth || 0,
+        directReminder: j.direct,
+      },
     );
     this.db.enqueue(item);
     j.lastRun = now();

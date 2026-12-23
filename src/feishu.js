@@ -105,14 +105,20 @@ export class Feishu {
       throw Error("未获取到机器人身份，检查机器人能力和应用发布状态");
     return this.bot;
   }
-  async connect(accept) {
+  async connect(accept, httpInstance) {
     if (!this.bot) await this.identify();
+    const ready = Promise.withResolvers();
+    this.ready = ready.promise;
     const client = new WSClient({
+      ...(httpInstance ? { httpInstance } : {}),
       appId: this.config.FEISHU_APP_ID,
       appSecret: this.config.FEISHU_APP_SECRET,
       loggerLevel: LoggerLevel.error,
       autoReconnect: true,
-      onReady: () => console.log("飞书长连接已就绪"),
+      onReady: () => {
+        ready.resolve();
+        console.log("飞书长连接已就绪");
+      },
       onError: () => console.error("飞书连接失败，请检查应用配置"),
     });
     this.socket = client;
@@ -130,6 +136,20 @@ export class Feishu {
   }
   close() {
     this.socket?.close({ force: true });
+  }
+  async includesMember(chat, user) {
+    const query = new URLSearchParams({
+      member_id_type: "open_id",
+      page_size: "100",
+    });
+    const path = "/im/v1/chats/" + enc(chat) + "/members?";
+    for (let i = 0; i < 200; i++) {
+      const page = await this.request(path + query);
+      if (page.items?.some((x) => x.member_id === user)) return true;
+      if (!page.has_more || !page.page_token) return false;
+      query.set("page_token", page.page_token);
+    }
+    return false;
   }
   async members(chat) {
     const base = "/im/v1/chats/" + enc(chat);

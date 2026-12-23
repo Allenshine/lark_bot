@@ -1,3 +1,4 @@
+import { requirements } from "./decisions.js";
 import { clip } from "./store.js";
 
 const plain = (content) => ({ tag: "plain_text", content });
@@ -98,6 +99,8 @@ export function progress(run, active = []) {
     .join(" · ");
   const lines = [md("**" + safe(clip(run.title, 140)) + "**")];
   if (run.state === "running" && run.status) lines.push(md(safe(run.status)));
+  if (run.state === "running" && run.draft)
+    lines.push(md("正在生成 · " + safe(run.draft)));
   if (run.error) lines.push(md(safe(run.error)));
   if (run.steps.length)
     lines.push(
@@ -206,6 +209,25 @@ export function ballot(p) {
           .join("\n"),
       ),
     );
+    const meter = requirements(p);
+    body.push(
+      { tag: "hr" },
+      md(
+        "已确认 " +
+          meter.collected +
+          " / " +
+          p.people.length +
+          " · " +
+          (p.threshold === "any"
+            ? "任一人确认即可"
+            : meter.count === p.people.length
+              ? "需全部确认"
+              : "需至少 " + meter.count + " 人确认") +
+          "\n编号 `" +
+          p.id +
+          "`",
+      ),
+    );
     if (!done) body.push(button("我已确认", p.id, "ack", "primary_filled"));
     if (!done && p.proxy)
       body.push(
@@ -238,15 +260,34 @@ export function ballot(p) {
           p.options
             .map(
               (o, i) =>
-                safe(o) + "  **" + items.filter((x) => x === i).length + "**",
+                safe(o) +
+                "  **" +
+                (p.tally?.[i] ?? items.filter((x) => x === i).length) +
+                "**",
             )
             .join("　"),
         ),
       );
   }
+  if (p.recent?.some((r) => r.response))
+    body.push(
+      { tag: "hr" },
+      md(
+        p.recent
+          .map((r) =>
+            safe(r.response || "{name} 选择了 " + r.option).replaceAll(
+              "{name}",
+              "<at id=" + r.who + "></at>",
+            ),
+          )
+          .join("\n"),
+      ),
+    );
   return card(
     done
-      ? "已收齐确认"
+      ? p.kind === "ack"
+        ? "确认已完成"
+        : "已收到选择"
       : p.kind === "ack"
         ? "请确认"
         : p.kind === "rating"

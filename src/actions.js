@@ -129,9 +129,20 @@ export function catalog(engine, run, signal, step, child = false) {
     add(
       "confirm",
       "向当前消息明确提及的人收集确认，所有人确认后继续",
-      { question: str },
+      {
+        question: str,
+        threshold: z
+          .union([z.enum(["all", "any"]), z.number().int().positive()])
+          .optional(),
+        onComplete: str.optional(),
+      },
       async (args) => {
         const people = run.people?.length ? run.people : [speaker];
+        if (
+          typeof args.threshold === "number" &&
+          args.threshold > people.length
+        )
+          throw Error("确认门槛超过人数");
         const p = await engine.ask(run, { ...args, people, kind: "ack" });
         run.waiting = true;
         return { waiting: p.id };
@@ -157,7 +168,30 @@ export function catalog(engine, run, signal, step, child = false) {
         "shell",
         "在离线 Docker 工作目录中执行命令。不要将密钥写入命令",
         { command: str },
-        ({ command }) => tools.execute(sid, command, signal),
+        async ({ command }) => {
+          const artifact = {
+            id: id(),
+            sid,
+            owner: speaker,
+            script: command,
+            started: Date.now(),
+          };
+          db.put("command", artifact.id, artifact);
+          db.log(sid, "command", { commandId: artifact.id }, run.id);
+          try {
+            const output = await tools.execute(sid, command, signal);
+            artifact.stdout = String(output);
+            artifact.exitCode = 0;
+            return output;
+          } catch (err) {
+            artifact.stderr = err.message;
+            artifact.exitCode = err.exitCode ?? null;
+            throw err;
+          } finally {
+            artifact.ended = Date.now();
+            db.put("command", artifact.id, artifact);
+          }
+        },
       );
     if (
       (admin ||

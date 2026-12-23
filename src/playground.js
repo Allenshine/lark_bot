@@ -4,6 +4,9 @@ export class Playground {
   constructor(db) {
     this.db = db;
   }
+  async includesMember(chat, user) {
+    return (await this.members(chat)).people.includes(user);
+  }
   async members(chat) {
     return {
       count: chat === "solo" ? 1 : 3,

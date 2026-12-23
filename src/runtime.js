@@ -1,3 +1,5 @@
+import { reminderAnswer } from "./reminders.js";
+import { Checkpoint } from "./checkpoint.js";
 import { id, now, clip, clean } from "./store.js";
 import { catalog } from "./actions.js";
 import { isCodex } from "./models.js";
@@ -56,6 +58,7 @@ function startRun(engine, input) {
   const { chat, root, sid, dm, speaker, people, source, depth } = input;
   return {
     id: id(),
+    resuming: input.resuming,
     chat,
     root,
     sid,
@@ -148,16 +151,30 @@ export class Runtime {
       input.speaker !== slot.run.speaker ||
       input.files?.length ||
       input.fresh ||
-      input.source !== "chat"
+      !["chat", "api", "callback", "reaction"].includes(input.source) ||
+      (slot.run.dm && slot.run.provenance === "chat" && input.source !== "chat")
     )
       return false;
     if (!this.engine.db.claim(input.key)) return false;
+    this.engine.db.log(
+      input.sid,
+      "input",
+      {
+        speaker: input.speaker,
+        source: input.source,
+        text: input.text,
+        mid: input.mid,
+        steer: true,
+      },
+      slot.run.id,
+    );
     slot.inbox.push(input);
     slot.run.keys.push(input.key);
     slot.run.people = [
       ...new Set([...(slot.run.people || []), ...(input.people || [])]),
     ];
     this.engine.db.put("run", slot.run.id, slot.run);
+    slot.checkpoint.save();
     slot.step("收到补充指令");
     return true;
   }
@@ -175,20 +192,75 @@ export class Runtime {
     for (const key of ids) {
       const rows = await delivery.soft(input.sid, () => port.quote(key));
       for (const entry of rows || []) {
-        quotes.push({ sender: entry.sender, text: entry.text });
+        const proxy = this.engine.db.get("proxy", key);
+        quotes.push({
+          sender: proxy?.speaker || entry.sender,
+          text: entry.text,
+          forwarded: !!proxy,
+        });
         input.files = [...(input.files || []), ...entry.files];
       }
     }
     input.quotes = quotes.slice(0, 32);
     return tools.attach(input, port);
   }
+
+  async applyTools(slot, kit, signal) {
+    const { run, checkpoint } = slot;
+    while (slot.remaining.length) {
+      signal.throwIfAborted();
+      const call = slot.remaining[0];
+      checkpoint.begin(call);
+      let value;
+      try {
+        value = await kit.invoke(call);
+      } catch (err) {
+        if (signal.aborted) throw err;
+        value = clean(err.message);
+        this.engine.db.log(
+          run.sid,
+          "tool.error",
+          { name: call.name, reason: value },
+          run.id,
+        );
+      }
+      checkpoint.complete(call, value);
+      if (run.waiting) {
+        slot.accepting = false;
+        for (const item of slot.inbox.splice(0)) {
+          this.engine.db.run(
+            "UPDATE queue SET state='pending' WHERE key=?",
+            item.key,
+          );
+          run.keys = run.keys.filter((k) => k !== item.key);
+        }
+        return;
+      }
+    }
+  }
+  async absorb(slot) {
+    while (slot.inbox.length) {
+      const m = slot.inbox[0];
+      const files = await this.addContext(m);
+      const line = prompt(m, files);
+      slot.history.push(line);
+      slot.messages.push(line);
+      slot.inbox.shift();
+      slot.checkpoint.save();
+    }
+  }
   async modelLoop(slot, messages, signal, files, child = false) {
     const { engine } = this;
     const { run, step } = slot;
     const kit = catalog(engine, run, signal, step, child);
-    for (let i = 0; i < (child ? 5 : 15); i++) {
+    if (!child && slot.remaining.length)
+      await this.applyTools(slot, kit, signal);
+    for (let i = 0; i < (child ? 5 : 20); i++) {
+      if (!child && run.waiting) return "";
       signal.throwIfAborted();
+      if (!child) await this.absorb(slot);
       limit(engine, run);
+      if (!child) delete run.draft;
       const result = await engine.models.respond({
         run,
         messages,
@@ -197,7 +269,23 @@ export class Runtime {
         step,
         functions: kit.definitions,
         cwd: await engine.tools.folder(run.sid),
+        onText: child
+          ? undefined
+          : (value) => {
+              if (
+                signal.aborted ||
+                run.state !== "running" ||
+                value.startsWith("[silent]")
+              )
+                return;
+              run.draft = clip(
+                value.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim(),
+                450,
+              );
+              void engine.delivery.paint(run);
+            },
       });
+      if (!child) delete run.draft;
       const usage = result.usage || {};
       run.tokens += (usage.input || 0) + (usage.output || 0);
       engine.db.record(run, usage);
@@ -213,49 +301,28 @@ export class Runtime {
             function: { name: c.name, arguments: JSON.stringify(c.args) },
           })),
         });
-        for (const call of calls) {
-          signal.throwIfAborted();
-          let content;
-          try {
-            content = await kit.invoke(call);
-          } catch (error) {
-            content = clean(error.message);
-            engine.db.log(
-              run.sid,
-              "tool.error",
-              { name: call.name, reason: content },
-              run.id,
-            );
+        if (child) {
+          for (const call of calls) {
+            signal.throwIfAborted();
+            const content = await kit
+              .invoke(call)
+              .catch((e) => clean(e.message));
+            messages.push({ role: "tool", tool_call_id: call.id, content });
           }
-          messages.push({ role: "tool", tool_call_id: call.id, content });
-          if (run.waiting) {
-            slot.accepting = false;
-            for (const item of slot.inbox.splice(0)) {
-              engine.db.run(
-                "UPDATE queue SET state='pending' WHERE key=?",
-                item.key,
-              );
-              run.keys = run.keys.filter((k) => k !== item.key);
-            }
-            return "";
-          }
-        }
-      }
-      if (!child && slot.inbox.length) {
-        if (!result.calls?.length && result.text)
-          messages.push({ role: "assistant", content: result.text });
-        for (const m of slot.inbox.splice(0)) {
-          const extraFiles = await this.addContext(m);
-          const line = prompt(m, extraFiles);
-          slot.history.push(line);
-          messages.push(line);
+        } else {
+          slot.remaining = calls;
+          slot.checkpoint.save();
+          await this.applyTools(slot, kit, signal);
         }
         continue;
       }
-      if (!result.calls?.length) {
-        if (!result.text?.trim()) throw Error("模型没有生成可用回答");
-        return result.text.trim();
+      if (!child && slot.inbox.length) {
+        if (result.text)
+          messages.push({ role: "assistant", content: result.text });
+        continue;
       }
+      if (!result.text?.trim()) throw Error("模型没有生成可用回答");
+      return result.text.trim();
     }
     throw Error("已达到单轮工具调用上限");
   }
@@ -317,6 +384,8 @@ export class Runtime {
       history: [],
       step,
     };
+    slot.remaining = [];
+    slot.checkpoint = new Checkpoint(engine, slot);
     this.running.set(sid, slot);
     db.put("request", r.id, input);
     db.put("lastRun", sid, r.id);
@@ -324,6 +393,17 @@ export class Runtime {
       sid,
       "start",
       { speaker: r.speaker, source: r.source, model: r.model, title: r.title },
+      r.id,
+    );
+    db.log(
+      sid,
+      "input",
+      {
+        speaker: input.speaker,
+        source: input.source,
+        text: input.text,
+        mid: input.mid,
+      },
       r.id,
     );
     save();
@@ -334,24 +414,33 @@ export class Runtime {
         delivery.paint(r, true),
       ]);
       limit(engine, r);
-      const files = await this.addContext(input);
-      const user = prompt(input, files);
-      slot.history.push(user);
-      const history = db.get("history", historyKey(r), []);
-      const messages = [
-        { role: "system", content: context(engine, r, input) },
-        ...history,
-        user,
-      ];
-      let result = await this.modelLoop(slot, messages, signal, files);
-      while (slot.inbox.length && !r.waiting) {
-        for (const m of slot.inbox.splice(0)) {
-          const extra = prompt(m);
-          messages.push(extra);
-          slot.history.push(extra);
-        }
-        result = await this.modelLoop(slot, messages, signal, []);
+
+      const previous = slot.checkpoint.previous;
+      if (previous) {
+        await slot.checkpoint.restore(previous);
+        step("从上次保存的位置继续");
+      } else {
+        slot.files = await this.addContext(input);
+        const user = prompt(input, slot.files);
+        slot.history.push(user);
+        slot.messages = [
+          { role: "system", content: context(engine, r, input) },
+          ...db.get("history", historyKey(r), []),
+          user,
+        ];
+        slot.checkpoint.save();
       }
+      if (r.uncertain)
+        throw Error("上次工具执行状态未知，请先核实结果，再选择恢复。");
+      let result =
+        slot.answer ??
+        (!slot.inbox.length ? reminderAnswer(engine, input, r) : undefined) ??
+        (await this.modelLoop(slot, slot.messages, signal, slot.files));
+      while (slot.inbox.length && !r.waiting) {
+        result = await this.modelLoop(slot, slot.messages, signal, []);
+      }
+      slot.answer = result;
+      slot.checkpoint.save();
       slot.accepting = false;
       signal.throwIfAborted();
       r.state = r.waiting
@@ -368,6 +457,7 @@ export class Runtime {
         );
       }
       db.transaction(() => {
+        if (r.state === "done") db.log(sid, "reply", { text: r.answer }, r.id);
         persist(engine, r, [
           ...slot.history,
           {
@@ -378,6 +468,7 @@ export class Runtime {
           },
         ]);
         db.finish(r.keys);
+        slot.checkpoint.clear();
         save();
       });
       if (
@@ -406,6 +497,7 @@ export class Runtime {
         );
       db.finish(r.keys, "failed");
     } finally {
+      delete r.draft;
       clearInterval(heartbeat);
       r.end = now();
       save();

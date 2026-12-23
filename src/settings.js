@@ -21,6 +21,10 @@ const options = z.object({
   ALLOWED_USERS: list,
   ALLOWED_CHATS: list,
   MODELS: list,
+  STREAM: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
   AI_KEY: z.string().optional(),
   AI_BASE_URL: z.url().default("https://api.openai.com/v1"),
   DEFAULT_EFFORT: z.enum(["auto", "low", "medium", "high"]).default("auto"),

@@ -1,3 +1,4 @@
+import { readCompletion } from "./stream.js";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { clip, clean, uid } from "./store.js";
@@ -15,7 +16,7 @@ function decodeCall(call) {
   try {
     args = JSON.parse(call.function.arguments || "{}");
   } catch {
-    args = {};
+    throw Error("模型输出的工具参数不完整");
   }
   return { id: call.id || uid(), name: call.function.name, args };
 }
@@ -28,13 +29,17 @@ export class Models {
     if (isCodex(ctx.run.model)) return this.codex(ctx);
     return this.chat(ctx);
   }
-  async chat({ run, messages, functions, signal, step, files }) {
+  async chat({ run, messages, functions, signal, step, files, onText }) {
     const secret =
       run.payer === "team"
         ? this.config.AI_KEY
         : this.config.personal.get(run.payer);
     if (!secret) throw Error("该额度没有绑定可用的模型密钥");
     const request = { model: run.model, messages: [...messages] };
+    if (this.config.STREAM) {
+      request.stream = true;
+      request.stream_options = { include_usage: true };
+    }
     if (functions.length)
       request.tools = functions.map((f) => ({ type: "function", function: f }));
     if (run.effort !== "auto") request.reasoning_effort = run.effort;
@@ -79,7 +84,7 @@ export class Models {
         throw Error(
           "模型接口返回 HTTP " + res.status + "，请检查密钥、模型和工具支持",
         );
-      const result = await res.json();
+      const result = await readCompletion(res, onText);
       const message = result.choices?.[0]?.message;
       if (!message) throw Error("模型未返回消息");
       const usage = result.usage || {};

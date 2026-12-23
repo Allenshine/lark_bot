@@ -1,4 +1,5 @@
 import { clip, now, address } from "./store.js";
+import { requirements, reviseSeats, pollConfig, marks } from "./decisions.js";
 import { note } from "./cards.js";
 import { formatTime, wake } from "./jobs.js";
 
@@ -308,39 +309,85 @@ export async function command(e, m, s) {
           requireText(arg, "/onboard 新入群时执行的任务"),
         );
       return reply("入群动作已更新");
+
     case "/ack": {
+      if (a === "update") {
+        const ids = members(rest.join(" "), m);
+        const row = await reviseSeats(e, m, b, ids);
+        return reply(
+          row.state === "done"
+            ? "确认已完成"
+            : "已更新名单，共 " + row.people.length + " 人",
+        );
+      }
+      if (a === "get") {
+        const p = db.get("panel", b || "");
+        if (!p || p.sid !== sid || p.kind !== "ack")
+          throw Error("找不到该确认单");
+        const r = requirements(p);
+        return reply(
+          "已确认 " +
+            r.collected +
+            "/" +
+            p.people.length +
+            "，要求 " +
+            r.count +
+            " 人\n" +
+            p.people
+              .map(
+                (u) =>
+                  u +
+                  " " +
+                  (p.votes[u] ? "已由 " + p.votes[u] + " 确认" : "待确认"),
+              )
+              .join("\n"),
+        );
+      }
       const people = members(left, m);
       const proxy = right
         ? right.match(/ou_[a-zA-Z0-9_]+/)?.[0] || m.people.at(-1)
         : null;
       if (proxy && people.includes(proxy))
         people.splice(people.indexOf(proxy), 1);
-      await e.ask(m, {
+      const threshold = /^\[(all|any|\d+)\]/.exec(left)?.[1] || "all";
+      const spec = {
         kind: "ack",
-        question: requireText(left, "/ack @成员 确认事项"),
+        threshold,
+        question: requireText(
+          left.replace(/^\[(all|any|\d+)\]\s*/, ""),
+          "/ack [any] @成员 确认事项",
+        ),
         people: people.length ? people : [speaker],
         proxy,
-      });
+        onComplete: last,
+      };
+      requirements({ ...spec, votes: {} });
+      await e.ask(m, spec);
       return true;
+    }
+    case "/marks": {
+      const rows = marks(db, sid, arg);
+      return reply(
+        rows
+          .slice(0, 30)
+          .map(
+            (x) =>
+              formatTime(x.at, config.TIME_ZONE) +
+              " · " +
+              x.key +
+              " · " +
+              x.who +
+              " · " +
+              x.option,
+          )
+          .join("\n") || "尚无记录",
+      );
     }
     case "/poll":
     case "/ask": {
       const [question, ...options] = split(arg);
-      if (
-        !question ||
-        options.length < 2 ||
-        options.length > 8 ||
-        options.some((x) => !x || x.length > 60)
-      )
-        throw Error(cmd + " 问题 | 选项一 | 选项二");
-      const mode =
-        /^\[(once|latest|per-user)\]/.exec(question)?.[1] || "latest";
-      await e.ask(m, {
-        kind: cmd === "/poll" ? "poll" : "choice",
-        question: question.replace(/^\[.*?\]/, ""),
-        mode,
-        options,
-      });
+      const spec = pollConfig(question, options);
+      await e.ask(m, { ...spec, kind: cmd === "/poll" ? "poll" : "choice" });
       return true;
     }
     case "/jobs":

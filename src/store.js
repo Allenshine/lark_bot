@@ -205,11 +205,11 @@ export class Store {
   prune() {
     const day = 86400000;
     this.run(
-      "DELETE FROM queue WHERE state IN ('done','failed') AND stamp<?",
+      "DELETE FROM queue WHERE state IN ('done','failed','joined') AND stamp<?",
       now() - 7 * day,
     );
     this.run(
-      "DELETE FROM objects WHERE category IN ('delivery','click','incoming','out','posted','panel','hook') AND updated<?",
+      "DELETE FROM objects WHERE category IN ('delivery','click','incoming','out','posted','panel','hook','snapshot','proxy','accepted','command') AND updated<?",
       now() - 14 * day,
     );
     this.run("DELETE FROM journal WHERE at<?", now() - 90 * day);
