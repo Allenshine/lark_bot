@@ -1,3 +1,4 @@
+import { chart } from "./insights.js";
 import { z } from "zod";
 import { clip, id } from "./store.js";
 import { formatTime } from "./jobs.js";
@@ -60,6 +61,38 @@ export function catalog(engine, run, signal, step, child = false) {
       );
   }
   if (!child) {
+    add(
+      "chart",
+      "用户要求对现有数值绘图时，向当前会话发送图表",
+      {
+        title: str.max(60),
+        type: z.enum(["bar", "line", "pie"]),
+        rows: z
+          .array(z.object({ label: str.max(60), value: z.number() }))
+          .min(1)
+          .max(40),
+      },
+      async ({ title, type, rows }) => ({
+        mid: await engine.delivery.send(
+          run,
+          "interactive",
+          chart(title, rows, type),
+          run.id + "/chart/" + id(),
+        ),
+      }),
+    );
+    if (run.story)
+      add(
+        "clarify",
+        "针对需求中的唯一原文提出一个澄清问题，给出可直接替换的完整选项，包括保留原文",
+        {
+          before: str.max(450),
+          question: str.max(240),
+          options: z.array(str.max(280)).min(2).max(6),
+        },
+        ({ before, question, options }) =>
+          engine.stories.ask(run, run.story, before, question, options),
+      );
     add(
       "reminder",
       "按相对时间提醒或到指定时间继续当前任务。delay 使用 5m、2h、1d",
@@ -163,10 +196,12 @@ export function catalog(engine, run, signal, step, child = false) {
         return { ok: true };
       },
     );
-    if (admin && config.SANDBOX_IMAGE)
+    if (admin)
       add(
         "shell",
-        "在离线 Docker 工作目录中执行命令。不要将密钥写入命令",
+        config.SANDBOX_IMAGE
+          ? "在离线 Docker 工作目录中执行命令。不要将密钥写入命令"
+          : "用独立内存工作区分析文本、CSV 和 JSON 附件。支持 awk、grep、sort、jq，当前目录是会话文本副本，写入不持久，无网络",
         { command: str },
         async ({ command }) => {
           const artifact = {
@@ -228,7 +263,13 @@ export function catalog(engine, run, signal, step, child = false) {
       step(item.description.split(/[，。]/)[0]);
       const callId = id();
       db.log(sid, "tool.start", { name: call.name, callId, child }, run.id);
-      const result = await item.fn(args);
+      let result;
+      try {
+        result = await item.fn(args);
+      } catch (error) {
+        error.callId = callId;
+        throw error;
+      }
       db.log(sid, "tool.finish", { name: call.name, callId, child }, run.id);
       return clip(JSON.stringify(result) ?? "ok", 16000);
     },

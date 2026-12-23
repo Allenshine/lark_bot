@@ -5,12 +5,15 @@ import { Models } from "./models.js";
 import { Jobs, wake } from "./jobs.js";
 import { Rooms } from "./browser.js";
 import { Tools } from "./tools.js";
+import { Handbook } from "./handbook.js";
+import { Stories } from "./stories.js";
 import { Library } from "./library.js";
 import { Runtime } from "./runtime.js";
 import { Delivery } from "./delivery.js";
 import { welcome } from "./cards.js";
 import { restoreInterrupted } from "./checkpoint.js";
 import { acceptSeat, completion, markVote } from "./decisions.js";
+import { updatePicker } from "./plans.js";
 import { command } from "./commands.js";
 
 export class Engine {
@@ -22,6 +25,8 @@ export class Engine {
     this.tools = new Tools(config);
     this.rooms = new Rooms(config);
     this.library = new Library(db);
+    this.stories = new Stories(this);
+    this.handbook = new Handbook(this);
     this.jobs = new Jobs(config, db, port, this.tools);
     this.delivery = new Delivery(db, port);
     this.runtime = new Runtime(this);
@@ -85,7 +90,7 @@ export class Engine {
         votes: {},
         ...props,
       },
-      this.config.MODELS,
+      props.models || this.config.MODELS,
     );
   }
   parallel(...args) {
@@ -185,6 +190,7 @@ export class Engine {
     every(350, () => this.pump());
     every(1000, () => this.jobs.tick());
     every(60000, () => this.rooms.sweep());
+    every(60000, () => this.handbook.tick());
     every(3600000, () => this.db.prune());
     for (const envelope of this.db.list("inbox", null, -1))
       this.dispatch(envelope);
@@ -482,21 +488,7 @@ export class Engine {
     )
       return false;
     if (p.kind === "model") {
-      if (!this.admin(who)) return false;
-      const [field, value] = key.split(":");
-      if (
-        field === "model" &&
-        Number.isInteger(+value) &&
-        config.MODELS[+value]
-      )
-        p.model = config.MODELS[+value];
-      else if (
-        field === "effort" &&
-        ["auto", "low", "medium", "high"].includes(value)
-      )
-        p.effort = value;
-      else return false;
-      this.update(p.sid, { model: p.model, effort: p.effort });
+      if (!updatePicker(this, p, who, key)) return false;
     } else if (p.kind === "ack") {
       if (!acceptSeat(p, who, key)) return false;
     } else {
@@ -509,6 +501,16 @@ export class Engine {
       }
     }
     const changed = db.transaction(() => {
+      if (
+        p.kind === "sop" &&
+        !this.handbook.decide(p, who, Number(key.slice(5)))
+      )
+        return false;
+      if (
+        p.kind === "clarify" &&
+        !this.stories.decide(p, who, Number(key.slice(5)))
+      )
+        return false;
       if (
         ["poll", "rating"].includes(p.kind) &&
         !markVote(db, p, who, Number(key.slice(5)))
@@ -533,9 +535,60 @@ export class Engine {
     this.pump();
     return true;
   }
+  async clear(sid, actor) {
+    const { db } = this;
+    if (this.pending.has(sid)) throw Error("请先中止当前任务");
+    const pending = db.first(
+      "SELECT count(*) n FROM queue WHERE sid=? AND state='pending'",
+      sid,
+    );
+    if (pending.n) throw Error("请等待排队中的消息处理完毕");
+    const last = db.get("lastCard", sid);
+    const removed = [];
+    db.transaction(() => {
+      for (const group of [
+        "history",
+        "summary",
+        "lastRun",
+        "lastCard",
+        "forward",
+      ])
+        db.delete(group, sid);
+      for (const j of this.jobs.active(sid)) {
+        if (["clock", "watch", "doc", "review", "event"].includes(j.kind)) {
+          db.put("job", j.id, { ...j, active: false });
+          removed.push(j.id);
+        }
+      }
+      for (const p of db.list("panel", sid, -1)) {
+        if (p.state === "open" && ["choice", "model", "ack"].includes(p.kind))
+          db.put("panel", p.id, { ...p, state: "cancelled" });
+      }
+      db.run(
+        "DELETE FROM objects WHERE scope=? AND category IN ('snapshot','incoming')",
+        sid,
+      );
+      db.put("cleared", sid, now());
+      db.log(sid, "cleared", { speaker: actor, cancelled: removed.length });
+    });
+    const emoji = this.emoji.get(sid);
+    if (emoji) {
+      clearTimeout(emoji.timer);
+      this.emoji.delete(sid);
+    }
+    if (last) await this.delivery.soft(sid, () => this.port.recall(last));
+    await this.rooms.close(sid);
+    return removed.length;
+  }
   retry(run) {
     const previous = this.db.get("request", run.id);
-    if (!previous || run.retried) return false;
+    if (
+      !previous ||
+      run.retried ||
+      run.start <= this.db.get("cleared", run.sid, 0) ||
+      this.db.get("lastRun", run.sid) !== run.id
+    )
+      return false;
     run.retried = true;
     this.db.put("run", run.id, run);
     const additions = run.keys

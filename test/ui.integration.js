@@ -1,0 +1,107 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { fixture, response } from "./fixtures.js";
+import { consoleServer } from "../src/control.js";
+import { Rooms } from "../src/browser.js";
+
+test(
+  "desktop and phone workbench: decisions, story, stats and message form",
+  { timeout: 45000 },
+  async (t) => {
+    const { engine, send, db } = await fixture(t, async () =>
+      response("收到建议"),
+    );
+    const server = consoleServer(engine);
+    const url = await server.listen();
+    t.after(() => server.close());
+    const browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+      viewport: { width: 1330, height: 900 },
+    });
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.setDefaultTimeout(7000);
+    const setup = async (text) => send(text, { chat: "studio" });
+    await setup("核对下周计划");
+    await setup("/remember 交付方案 | 周三开放体验");
+    await setup("/story new " + db.list("page")[0].key);
+    const s = db.list("story")[0];
+    await setup("/story ask " + s.id + " | 周三 | 开放日期 | 周三 | 周四");
+    await page.goto(url);
+    const click = (name) =>
+      page.getByRole("button", { name, exact: true }).click();
+    const seen = (text) =>
+      page
+        .locator("#feed")
+        .getByText(text, { exact: false })
+        .first()
+        .waitFor({ state: "visible" });
+    await click("选择 B");
+    await seen("当前决定");
+    await click("需求");
+    await seen("已澄清 1 / 1");
+    await click("查看合并预览");
+    await seen("周四开放体验");
+    await click("统计");
+    await seen("中位耗时");
+    await click("近 30 天");
+    await seen("已回答 1 / 1");
+    await click("知识库");
+    await seen("交付方案");
+    await click("会话");
+    await page.locator("#text").fill("/ack 请确认进度");
+    await page.locator("#text").press("Enter");
+    await click("我已确认");
+    await seen("确认已完成");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await click("统计");
+    await seen("中位耗时");
+    assert.equal(
+      await page
+        .locator("body")
+        .evaluate((e) => e.scrollWidth <= window.innerWidth),
+      true,
+    );
+    await click("会话");
+    await page.locator("#text").fill("/chart bar | 完成工作 | 甲=3 | 乙=6");
+    await page.locator("#text").press("Enter");
+    await seen("完成工作");
+    assert.equal(await page.locator("#feed .chart progress").count(), 2);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  "browser handoff keeps sessions isolated, supports pointer, text, screenshot and release",
+  { timeout: 25000 },
+  async (t) => {
+    const rooms = new Rooms({ BROWSER_ENABLED: true });
+    t.after(() => rooms.stop());
+    const r = await rooms.get("one");
+    await r.page.setContent(
+      '<label>Search<input autofocus></label><button>Save</button><output></output><script>document.querySelector("button").onclick=()=>document.querySelector("output").textContent=document.querySelector("input").value</script>',
+    );
+    const other = await rooms.get("two");
+    assert.notEqual(r.context, other.context);
+    await rooms.use("one", "handoff");
+    await assert.rejects(rooms.use("one", "read"));
+    await assert.rejects(rooms.control("two", { kind: "text", text: "wrong" }));
+    const shot = await rooms.control("one", { kind: "text", text: "已输入" });
+    assert.equal(Buffer.from(shot.frame, "base64").readUInt16BE(0), 0xffd8);
+    const rect = await r.page.getByText("Save").boundingBox();
+    await rooms.control("one", { kind: "click", x: rect.x + 6, y: rect.y + 6 });
+    assert.equal(
+      (await rooms.control("one", { kind: "release" })).released,
+      true,
+    );
+    assert.match((await rooms.use("one", "read")).text, /已输入/);
+    await rooms.close("one");
+    assert.equal(rooms.rooms.size, 1);
+  },
+);

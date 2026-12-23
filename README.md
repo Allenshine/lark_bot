@@ -60,6 +60,8 @@ npm start
 | --- | --- |
 | 模型选择、用量和故障定位 | `/model`、`/usage`、`/debug`、`/trace` |
 | 处理中追加要求 | 同一发言人在当前会话中再发一条，群聊记得 @ |
+| 需求澄清、手册审阅与外部资料 | [协作流程](docs/workflows.md) · `/story`、`/sop`、`/source` |
+| 会话统计和图表 | `/stats 7`、`/chart bar \| 交付 \| 甲=4 \| 乙=7` |
 | 投票、选择、全员确认 | `/poll`、`/ask`、`/ack` |
 | 生成资料 | 让机器人创建文本文件，再用 `/files` 查看，管理员可以 `/export 文件名` |
 | 延后或周期执行 | `/sleep 15m 检查结果`、`/routine 0 9 * * 1-5 整理待办` |
@@ -75,6 +77,9 @@ npm run check
 npm test
 # 已启动本机 Ollama 时
 npm run test:local
+# 视觉模型和本机 Chrome 的独立测试
+npm run test:vision
+npm run test:ui
 ```
 
 `npm test` 使用临时数据库、模拟飞书、官方事件分发器和本地 HTTP / WebSocket 服务，无需飞书密钥。`npm run test:local` 另走真实本地模型，用一条话题消息检查回答、路由和用量。真实租户中的卡片显示、权限、事件送达和资源访问需要按接入步骤验证。

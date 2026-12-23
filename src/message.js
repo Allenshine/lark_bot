@@ -1,3 +1,4 @@
+import { formatMarkdown as markdown, richPost } from "./typography.js";
 import { address, clip, hash } from "./store.js";
 
 export function object(raw) {
@@ -119,26 +120,7 @@ export function allow(input, meta, admin) {
   return "accept";
 }
 
-export function markdown(raw) {
-  const parts = raw.split(/(```[\s\S]*?```|`[^`\n]+`|\]\([^)]+\))/g);
-  return parts
-    .map((part, i) =>
-      i % 2
-        ? part
-        : part
-            .replace(
-              /^(#{1,6}) /gm,
-              (_, marks) => "#".repeat(Math.min(6, marks.length + 3)) + " ",
-            )
-            .replace(/(\p{P}\*\*)(?=[\p{L}\d])/gu, "$1 ")
-            .replace(/([0-9])~(?=[0-9])/g, "$1 ~ ")
-            .replace(
-              /<at\s+user_id=["']?(all|here)["']?[^>]*>(.*?)<\/at>/gi,
-              "@$2",
-            ),
-    )
-    .join("");
-}
+export { formatMarkdown as markdown } from "./typography.js";
 export function posts(raw) {
   const lines = markdown(raw).split("\n"),
     result = [];
@@ -149,7 +131,7 @@ export function posts(raw) {
     result.push({
       zh_cn: {
         title: "",
-        content: [[{ tag: "md", text: chunk + (fence ? "\n```" : "") }]],
+        content: richPost(chunk + (fence ? "\n```" : "")),
       },
     });
     chunk = fence ? fence + "\n" : "";

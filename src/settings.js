@@ -25,6 +25,8 @@ const options = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  MODEL_TARGETS: z.string().default("{}"),
+  MODEL_PRICES: z.string().default("{}"),
   AI_KEY: z.string().optional(),
   AI_BASE_URL: z.url().default("https://api.openai.com/v1"),
   DEFAULT_EFFORT: z.enum(["auto", "low", "medium", "high"]).default("auto"),
@@ -117,14 +119,47 @@ export function settings(env, demo = false) {
   for (const token of [v.HOOK_TOKEN, v.CONTROL_TOKEN, v.WORKER_TOKEN])
     if (token && token.length < 24)
       throw Error("控制台或事件令牌至少需要 24 个字符");
-  return { ...v, demo, root, personal };
+  const spec = z
+    .record(
+      z.string(),
+      z.strictObject({
+        base: z.url(),
+        model: z.string().min(1),
+        key: z.string().regex(/^MODEL_KEY_[A-Z0-9_]+$/),
+        stream: z.boolean().default(true),
+      }),
+    )
+    .parse(JSON.parse(v.MODEL_TARGETS));
+  const targets = new Map();
+  for (const [name, item] of Object.entries(spec)) {
+    if (!v.MODELS.includes(name) || /^codex(:|$)/.test(name))
+      throw Error("模型别名必须在 MODELS 中声明");
+    const path = new URL(item.base);
+    if (
+      path.username ||
+      path.password ||
+      path.search ||
+      path.hash ||
+      !(
+        path.protocol === "https:" ||
+        (path.protocol === "http:" &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(path.hostname))
+      )
+    )
+      throw Error("别名需要 HTTPS 或本机模型地址");
+    if (!env[item.key]) throw Error("请配置 " + item.key);
+    targets.set(name, { ...item, secret: env[item.key] });
+  }
+  return { ...v, demo, root, personal, targets };
 }
 export function missing(config) {
   const errors = [];
   for (const k of ["FEISHU_APP_ID", "FEISHU_APP_SECRET", "ADMIN_IDS"])
     if (!config[k]?.length) errors.push(k);
   if (
-    config.MODELS.some((m) => !/^codex(:|$)/.test(m)) &&
+    config.MODELS.some(
+      (m) => !/^codex(:|$)/.test(m) && !config.targets?.has(m),
+    ) &&
     !config.AI_KEY &&
     !config.personal.size
   )

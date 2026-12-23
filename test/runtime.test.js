@@ -58,7 +58,7 @@ test("incoming message replay is acknowledged and does not schedule the same eve
   assert.equal(db.list("inbox").length, 0);
   assert.ok(db.get("delivery", "event-a"));
 });
-test("steering reaches the same model turn, while another speaker waits", async (t) => {
+test("steering reaches the same model turn, while another payer waits", async (t) => {
   const blocked = Promise.withResolvers(),
     started = Promise.withResolvers();
   const { engine, db } = await fixture(t, async ({ messages, run }) => {
@@ -69,6 +69,8 @@ test("steering reaches the same model turn, while another speaker waits", async 
     }
     return response(JSON.parse(messages.at(-1).content).request);
   });
+  engine.config.personal.set("guest", "test");
+  engine.db.put("preference", "guest", { personal: true });
   await engine.message(message("first"));
   await started.promise;
   await engine.message(message("extra context"));

@@ -160,7 +160,7 @@ export function progress(run, active = []) {
   );
 }
 export function modelPicker(session, models) {
-  const choices = models
+  const choices = (session.models || models)
     .slice(0, 18)
     .map((m, i) =>
       button(
@@ -179,7 +179,7 @@ export function modelPicker(session, models) {
     ),
   );
   return card(
-    "模型与思考强度",
+    session.personalFor ? "个人模型与思考强度" : "模型与思考强度",
     "blue",
     [
       md("当前模型 **" + safe(session.model) + "**"),
@@ -193,6 +193,76 @@ export function modelPicker(session, models) {
 }
 export function ballot(p) {
   const done = p.state === "done";
+  if (p.kind === "sop") {
+    const name =
+      {
+        published: "手册已发布",
+        declined: "手册已退回",
+        stale: "版本已更新，请重新提交",
+      }[p.result] || "手册待审阅";
+    const pieces = [
+      md("**" + safe(p.question) + "**"),
+      md("审阅人 <at id=" + p.reviewer + "></at>　当前版本 v" + p.version),
+      { tag: "hr" },
+      md(safe(p.body)),
+      md("查看全文 `/sop get " + p.draft + "`"),
+    ];
+    if (!done)
+      pieces.push(
+        ...buttons(
+          p.options.map((label, n) =>
+            button(
+              label,
+              p.id,
+              "vote:" + n,
+              n === 0 ? "primary_filled" : "default",
+            ),
+          ),
+        ),
+      );
+    return card(
+      name,
+      p.result === "published" ? "green" : done ? "orange" : "blue",
+      pieces,
+    );
+  }
+  if (p.kind === "clarify") {
+    const pieces = [
+      md("**原文**　" + safe(p.before)),
+      md("**" + safe(p.question) + "**"),
+      { tag: "hr" },
+    ];
+    for (const [n, option] of p.options.entries()) {
+      pieces.push(md(String.fromCharCode(65 + n) + "　" + safe(option)));
+      if (!done)
+        pieces.push(
+          button(
+            p.choice === n
+              ? "已选 " + String.fromCharCode(65 + n)
+              : "选择 " + String.fromCharCode(65 + n),
+            p.id,
+            "vote:" + n,
+            p.choice === n ? "primary_filled" : "default",
+          ),
+        );
+    }
+    if (p.choice != null)
+      pieces.push(
+        md(
+          "当前决定　" +
+            safe(p.options[p.choice]) +
+            "\n" +
+            (done
+              ? "已合并到需求"
+              : "预览请发送 `/story preview " + p.story + "`"),
+        ),
+      );
+    return card(
+      done ? "需求已合并" : "需求澄清",
+      done ? "green" : "blue",
+      pieces,
+    );
+  }
   const body = [md(safe(p.question))];
   if (p.kind === "ack") {
     body.push(

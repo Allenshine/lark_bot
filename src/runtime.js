@@ -1,4 +1,5 @@
 import { reminderAnswer } from "./reminders.js";
+import { selection, cutoff } from "./plans.js";
 import { Checkpoint } from "./checkpoint.js";
 import { id, now, clip, clean } from "./store.js";
 import { catalog } from "./actions.js";
@@ -51,10 +52,7 @@ function prompt(input, files = []) {
 }
 function startRun(engine, input) {
   const session = engine.session(input);
-  const model = engine.config.MODELS.includes(session.model)
-    ? session.model
-    : engine.defaultModel();
-  const payer = session.sponsor || (session.personal ? input.speaker : "team");
+  const { model, payer, effort } = selection(engine, session, input.speaker);
   const { chat, root, sid, dm, speaker, people, source, depth } = input;
   return {
     id: id(),
@@ -67,10 +65,11 @@ function startRun(engine, input) {
     people,
     source,
     provenance: input.provenance || source,
+    story: input.story,
     depth,
     model,
     payer,
-    effort: session.effort,
+    effort,
     start: now(),
     title: clip(clean(input.text || "处理附件"), 280),
     keys: [input.key],
@@ -98,8 +97,7 @@ function limit(engine, run) {
   if (!isCodex(run.model) && db.get("enforce", "all") && run.payer === "team")
     throw Error("请先通过 /agentplan on 启用个人额度");
   if (config.MONTHLY_LIMIT) {
-    const date = new Date();
-    const from = +new Date(date.getFullYear(), date.getMonth(), 1);
+    const from = cutoff("period", now(), config.TIME_ZONE);
     const used = db
       .totals({ payer: run.payer, from })
       .reduce((n, v) => n + v.input + v.output, 0);
@@ -148,9 +146,17 @@ export class Runtime {
     const slot = this.running.get(input.sid);
     if (
       !slot?.accepting ||
-      input.speaker !== slot.run.speaker ||
+      (input.speaker !== slot.run.speaker &&
+        (slot.run.dm ||
+          slot.run.payer !== "team" ||
+          input.source !== "chat" ||
+          slot.run.provenance !== "chat" ||
+          selection(this.engine, this.engine.session(input), input.speaker)
+            .payer !== "team")) ||
       input.files?.length ||
       input.fresh ||
+      input.story ||
+      slot.run.story ||
       !["chat", "api", "callback", "reaction"].includes(input.source) ||
       (slot.run.dm && slot.run.provenance === "chat" && input.source !== "chat")
     )
@@ -168,6 +174,7 @@ export class Runtime {
       },
       slot.run.id,
     );
+    if (input.mid) void this.engine.delivery.reaction(input, "OneSecond");
     slot.inbox.push(input);
     slot.run.keys.push(input.key);
     slot.run.people = [
@@ -220,7 +227,7 @@ export class Runtime {
         this.engine.db.log(
           run.sid,
           "tool.error",
-          { name: call.name, reason: value },
+          { name: call.name, callId: err.callId, reason: value },
           run.id,
         );
       }
@@ -242,6 +249,7 @@ export class Runtime {
     while (slot.inbox.length) {
       const m = slot.inbox[0];
       const files = await this.addContext(m);
+      if (m.mid) await this.engine.delivery.reaction(m, "Get");
       const line = prompt(m, files);
       slot.history.push(line);
       slot.messages.push(line);
@@ -322,7 +330,11 @@ export class Runtime {
         continue;
       }
       if (!result.text?.trim()) throw Error("模型没有生成可用回答");
-      return result.text.trim();
+      const visible = result.text
+        .trim()
+        .replace(/^\[silent\]\s*(?=\S)/i, "")
+        .trim();
+      return visible;
     }
     throw Error("已达到单轮工具调用上限");
   }

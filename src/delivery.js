@@ -1,3 +1,4 @@
+import { postSummary } from "./typography.js";
 import { clean, uid, clip } from "./store.js";
 import { posts, nonce } from "./message.js";
 import { progress, ballot, modelPicker } from "./cards.js";
@@ -26,12 +27,7 @@ export class Delivery {
       root: target.root,
       mid,
       back,
-      text: clip(
-        body.zh_cn?.content?.[0]?.[0]?.text ||
-          body.header?.title?.content ||
-          type,
-        320,
-      ),
+      text: clip(postSummary(body) || body.header?.title?.content || type, 320),
       at: Date.now(),
     });
     this.db.log(target.sid, "sent", { mid, type });
@@ -53,14 +49,17 @@ export class Delivery {
   }
   async reaction(input, emoji) {
     if (!input.mid) return;
-    await this.soft(input.sid, async () => {
-      const rid = this.db.get("badge", input.mid);
-      if (rid)
-        await this.soft(input.sid, () => this.port.unreact(input.mid, rid));
-      this.db.delete("badge", input.mid);
-      const next = await this.port.react(input.mid, emoji);
-      if (next && emoji === "THINKING") this.db.put("badge", input.mid, next);
-    });
+    await this.serialize("badge:" + input.mid, () =>
+      this.soft(input.sid, async () => {
+        const rid = this.db.get("badge", input.mid);
+        if (rid)
+          await this.soft(input.sid, () => this.port.unreact(input.mid, rid));
+        this.db.delete("badge", input.mid);
+        const next = await this.port.react(input.mid, emoji);
+        if (next && ["THINKING", "OneSecond"].includes(emoji))
+          this.db.put("badge", input.mid, next);
+      }),
+    );
   }
   serialize(key, fn) {
     const next = (this.lanes.get(key) || Promise.resolve())

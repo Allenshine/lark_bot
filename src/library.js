@@ -17,7 +17,11 @@ export class Library {
       throw Error("请指定标题和非空正文");
     const key = hash([sid, kind, name].join("\n")).slice(0, 16);
     const old = this.db.get("page", key) || this.db.list("revision", key, 1)[0];
-    if (old?.origin && origin !== old.origin)
+    if (
+      old?.origin &&
+      origin !== old.origin &&
+      (kind !== "source" || this.db.get("source", old.origin))
+    )
       throw Error("外部文档只读，请从来源刷新");
     const item = {
       key,
@@ -30,11 +34,13 @@ export class Library {
       updated: now(),
       origin,
     };
-    this.db.transaction(() => {
+    const publish = () => {
       this.db.put("revision", key + "@" + item.version, item, key);
       this.db.put("page", key, item);
       this.db.log(sid, "knowledge.saved", { key, name, version: item.version });
-    });
+    };
+    if (this.db.db.isTransaction) publish();
+    else this.db.transaction(publish);
     return item;
   }
   list(sid) {
@@ -80,11 +86,13 @@ export class Library {
   }
   restore(sid, key, version, speaker) {
     const p = this.read(sid, key, version);
-    if (p.sid !== sid || p.origin) throw Error("不能修改只读条目");
+    if (p.sid !== sid || p.origin || p.kind === "sop")
+      throw Error("不能修改只读条目");
     return this.save(sid, speaker, p.name, p.text, p.kind);
   }
   remove(sid, key) {
     const page = this.read(sid, key);
+    if (page.kind === "source") throw Error("请使用 /source remove 注销来源");
     if (page.sid !== sid) throw Error("不能移除共享知识");
     this.db.delete("page", key);
   }

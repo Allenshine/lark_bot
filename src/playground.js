@@ -1,3 +1,4 @@
+import { postSummary } from "./typography.js";
 import { uid, clip } from "./store.js";
 export class Playground {
   bot = "assistant";
@@ -51,9 +52,7 @@ export class Playground {
       ? [
           {
             sender: row.speaker,
-            text: clip(
-              row.body?.zh_cn?.content?.[0]?.[0]?.text || row.body?.text,
-            ),
+            text: clip(postSummary(row.body) || row.body?.text),
             files: [],
           },
         ]
@@ -73,6 +72,28 @@ export class Playground {
   }
   async chat(name) {
     return { chat_id: "local_" + uid().slice(0, 8), name };
+  }
+  async blocks(key) {
+    const text = await this.document(key);
+    return {
+      revision: this.db.get("sampleRevision", key, 1),
+      blocks: text.split("\n").map((t, i) => ({
+        id: String(i),
+        text: t,
+        elements: [{ text_run: { content: t } }],
+      })),
+    };
+  }
+  async patchBlocks(key, revision, updates) {
+    const current = await this.blocks(key);
+    if (current.revision !== revision) throw Error("文档版本冲突");
+    const lines = current.blocks.map((b) => b.text);
+    for (const u of updates)
+      lines[Number(u.block_id)] = u.update_text_elements.elements
+        .map((e) => e.text_run.content)
+        .join("");
+    this.db.put("sampleDoc", key, lines.join("\n"));
+    this.db.put("sampleRevision", key, revision + 1);
   }
   async document(key) {
     return this.db.get("sampleDoc", key, "本地示例文档");

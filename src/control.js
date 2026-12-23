@@ -1,3 +1,4 @@
+import { rollup } from "./insights.js";
 import { BotApi } from "./bot-api.js";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -56,6 +57,9 @@ function state(e, sid) {
     models: config.MODELS,
     jobs: e.jobs.active(sid || undefined),
     usage: db.totals(sid ? { sid } : {}),
+    stories: db.list("story", sid || null, 60).map(({ base, ...s }) => s),
+    proposals: db.list("proposal", sid || null, 60).map(({ text, ...p }) => p),
+    sources: db.list("source", sid || null, 60),
     panels: db.list("panel", sid || null, 60),
     pages: db
       .list("page", sid || null, 120)
@@ -136,6 +140,8 @@ async function action(e, path, data) {
   const s = db.get("session", data.sid || "");
   if (!s) throw Error("请先选择已存在的会话");
   switch (path) {
+    case "/api/clear":
+      return { cancelled: await e.clear(s.sid, "console") };
     case "/api/cancel":
       return e.jobs.cancel(s.sid, data.id, null, true);
     case "/api/stop":
@@ -223,6 +229,8 @@ export function consoleServer(e) {
         });
       if (req.method === "GET") {
         const sid = q.get("sid") || null;
+        if (path === "/api/stats")
+          return reply(res, 200, rollup(e, sid, Number(q.get("days") || 7)));
         if (path === "/api/state") return reply(res, 200, state(e, sid));
         if (path === "/api/trace")
           return reply(

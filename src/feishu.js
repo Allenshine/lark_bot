@@ -5,6 +5,7 @@ import {
 } from "@larksuiteoapi/node-sdk";
 import { setTimeout as wait } from "node:timers/promises";
 import { uid, clip, clean } from "./store.js";
+import { parseBlock } from "./revisions.js";
 import { unpack } from "./message.js";
 
 const api = "https://open.feishu.cn/open-apis";
@@ -254,6 +255,43 @@ export class Feishu {
       mid: m.message_id,
       time: m.create_time,
     }));
+  }
+  async blocks(token) {
+    const path = "/docx/v1/documents/" + enc(token);
+    const revision = (await this.request(path)).document?.revision_id;
+    if (!Number.isSafeInteger(revision) || revision <= 0)
+      throw Error("无法确认文档版本");
+    const blocks = [];
+    const query = new URLSearchParams({
+      document_revision_id: String(revision),
+      page_size: "200",
+    });
+    for (let page = 0; page < 100; page++) {
+      const next = await this.request(path + "/blocks?" + query);
+      blocks.push(...(next.items || []).map(parseBlock).filter(Boolean));
+      if (!next.has_more) return { revision, blocks };
+      if (!next.page_token) break;
+      query.set("page_token", next.page_token);
+    }
+    throw Error("无法读取完整文档，请拆分后重试");
+  }
+  async patchBlocks(token, revision, requests, key) {
+    if (
+      !Number.isSafeInteger(revision) ||
+      revision <= 0 ||
+      !requests.length ||
+      requests.length > 30
+    )
+      throw Error("修改条数或版本不正确");
+    const query = new URLSearchParams({
+      document_revision_id: String(revision),
+      client_token: key,
+    });
+    return this.request(
+      "/docx/v1/documents/" + enc(token) + "/blocks/batch_update?" + query,
+      "PATCH",
+      { requests },
+    );
   }
   async document(token) {
     const res = await this.request(

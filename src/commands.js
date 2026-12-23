@@ -1,3 +1,5 @@
+import { rollup, statsText, chart } from "./insights.js";
+import { preference, pick, selection, setPreference, cutoff } from "./plans.js";
 import { clip, now, address } from "./store.js";
 import { requirements, reviseSeats, pollConfig, marks } from "./decisions.js";
 import { note } from "./cards.js";
@@ -10,7 +12,7 @@ const groups = [
   ],
   [
     "模型",
-    "/model 模型和思考强度 · /usage 用量 · /agentplan 个人额度 · /sponsor 群组赞助",
+    "/model 模型和思考强度 · /usage 用量 · /stats 统计 · /chart 图表 · /agentplan 个人额度 · /sponsor 群组赞助",
   ],
   [
     "协作",
@@ -22,7 +24,7 @@ const groups = [
   ],
   [
     "资料",
-    "/remember 标题 | 内容 · /search 关键词 · /wiki · /files · /skill · /history",
+    "/remember 标题 | 内容 · /search 关键词 · /wiki · /files · /skill · /history · /story 需求澄清 · /sop 手册审阅 · /source 外部资料",
   ],
   [
     "管理",
@@ -104,6 +106,27 @@ export async function command(e, m, s) {
   const save = (change) => e.update(sid, change);
   const hint = usage[cmd];
   switch (cmd) {
+    case "/sop":
+      return e.handbook.command(m, arg, reply);
+    case "/source":
+      return e.handbook.source(m, arg, reply);
+    case "/stats": {
+      const report = rollup(e, sid, Number(arg || 7));
+      return show("近 " + report.days + " 天的会话统计", statsText(report));
+    }
+    case "/chart": {
+      const [kind, title, ...data] = split(arg);
+      const rows = data.map((x) => {
+        const sep = x.lastIndexOf("=");
+        if (sep <= 0 || !x.slice(sep + 1).trim())
+          throw Error("/chart bar | 完成数量 | 周一=4 | 周二=8");
+        return { label: x.slice(0, sep), value: Number(x.slice(sep + 1)) };
+      });
+      await d.send(m, "interactive", chart(title, rows, kind), m.key);
+      return true;
+    }
+    case "/story":
+      return e.stories.command(m, arg, reply);
     case "/start":
     case "/help":
       return show(
@@ -113,12 +136,12 @@ export async function command(e, m, s) {
           .join("\n\n"),
       );
     case "/clear": {
-      if (e.pending.has(sid)) throw Error("请先中止当前任务");
-      db.delete("history", sid);
-      db.delete("summary", sid);
-      db.delete("lastRun", sid);
-      db.log(sid, "cleared", { speaker });
-      return reply("已清空当前会话上下文。定时任务、附件和知识保留。");
+      const cancelled = await e.clear(sid, speaker);
+      return reply(
+        "已清空当前会话上下文，取消 " +
+          cancelled +
+          " 个提醒和监听。周期计划、订阅、附件和知识保留。",
+      );
     }
     case "/stop": {
       const slot = e.runtime.running.get(sid);
@@ -141,7 +164,8 @@ export async function command(e, m, s) {
         [
           "会话 `" + sid + "`",
           "当前身份 `" + speaker + "`",
-          "模型 " + (s.model || e.defaultModel()),
+          "最近发言人 `" + (s.speaker || "暂无") + "`",
+          "模型 " + selection(e, s, speaker).model,
           "最近一轮 " + (r ? r.id + " · " + r.state : "无"),
           "后台任务 " + jobs.active(sid).length,
           "服务 " + (config.demo ? "本地演示" : "飞书长连接"),
@@ -199,26 +223,37 @@ export async function command(e, m, s) {
       );
       return true;
     case "/model": {
+      const picker = pick(e, s, speaker);
       if (!arg) {
-        await e.ask(m, {
-          kind: "model",
-          model: s.model || e.defaultModel(),
-          effort: s.effort,
-        });
+        if (!picker.models.length) throw Error("此会话没有可用的模型");
+        await e.ask(m, { kind: "model", ...picker });
         return true;
       }
-      admin();
       if (arg === "default") return reply("默认模型 " + e.defaultModel());
+      if (a === "default" || !picker.personalFor) admin();
       const value = a === "default" ? arg.slice(7).trim() : arg;
-      if (!config.MODELS.includes(value))
-        throw Error("可用模型为 " + config.MODELS.join("、"));
+      const available = a === "default" ? config.MODELS : picker.models;
+      if (!available.includes(value))
+        throw Error("可用模型为 " + available.join("、"));
       if (a === "default") db.put("default", "model", value);
+      else if (picker.personalFor) setPreference(e, speaker, { model: value });
+      else if (s.sponsor) throw Error("由赞助人选择模型");
       else save({ model: value });
       return reply("已选择 " + value + "，下轮生效");
     }
-    case "/usage":
-      return show("我的用量", summary(db.totals({ speaker })));
+    case "/usage": {
+      const from = cutoff(a || "period", now(), config.TIME_ZONE);
+      const paid = db.totals({ payer: speaker, from });
+      return show(
+        "我的用量",
+        summary(db.totals({ speaker, from })) +
+          "\n\n个人承担 " +
+          paid.reduce((sum, x) => sum + x.input + x.output, 0) +
+          " tokens（含赞助）",
+      );
+    }
     case "/sponsor": {
+      if (m.dm) throw Error("私聊请使用 /agentplan on");
       if (a === "on") {
         if (!config.personal.has(speaker) || db.get("unbound", speaker))
           throw Error("请先通过 /agentplan bind 检查个人密钥");
@@ -244,11 +279,15 @@ export async function command(e, m, s) {
             "请在本地环境变量 PERSONAL_KEYS 中配置个人密钥引用并重启，切勿在聊天中粘贴密钥。",
           );
         db.delete("unbound", speaker);
-        if (a === "on") save({ personal: true });
-        return reply(a === "on" ? "会话启用个人额度" : "个人密钥可用");
+        if (a === "on") {
+          if (!preference(e, speaker).models.length)
+            throw Error("没有支持个人密钥的模型");
+          setPreference(e, speaker, { personal: true });
+        }
+        return reply(a === "on" ? "已为你的请求启用个人额度" : "个人密钥可用");
       }
       if (a === "off") {
-        save({ personal: false });
+        setPreference(e, speaker, { personal: false });
         return reply("已切回团队额度");
       }
       if (a === "logout") {
@@ -275,7 +314,11 @@ export async function command(e, m, s) {
       return show(
         "额度模式",
         "会话使用" +
-          (s.personal ? "个人" : "团队") +
+          (s.sponsor
+            ? "赞助"
+            : preference(e, speaker).enabled
+              ? "个人"
+              : "团队") +
           "额度\n个人密钥" +
           (bound && !db.get("unbound", speaker) ? "已配置" : "未绑定") +
           "\n/agentplan on · off · bind · logout\n/sponsor on · off",
@@ -450,6 +493,17 @@ export async function command(e, m, s) {
       return job(
         jobs.create(m, "hook", requireText(right, hint), { match: left }),
       );
+    case "/work": {
+      personal();
+      const result = await e.tools.execute(
+        sid,
+        requireText(arg, "/work ls -l"),
+        AbortSignal.timeout(15000),
+      );
+      return reply(
+        "```text\n" + clip(result, 12000).replaceAll("```", "` ` `") + "\n```",
+      );
+    }
     case "/watch": {
       personal();
       if (!right || !last) throw Error(hint);

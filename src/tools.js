@@ -1,3 +1,5 @@
+import { imageType } from "./media.js";
+import { worksheet } from "./worksheet.js";
 import { spawn } from "node:child_process";
 import {
   mkdir,
@@ -127,16 +129,20 @@ export class Tools {
         name,
         file,
         mime,
-        preview: /\.(md|txt|csv|log|json|js|ts|py)$/i.test(name)
-          ? clip(data.toString("utf8"), 5000)
-          : "",
+        preview:
+          item.kind === "image" && !mime
+            ? "图片损坏或格式不支持，请重新发送图片。"
+            : /\.(md|txt|csv|log|json|js|ts|py)$/i.test(name)
+              ? clip(data.toString("utf8"), 5000)
+              : "",
       });
     }
     return files;
   }
   async execute(sid, command, signal) {
     const image = this.config.SANDBOX_IMAGE;
-    if (!image || !/^[a-z0-9][a-z0-9.:@/_-]*$/i.test(image))
+    if (!image) return worksheet(this, sid, command, signal);
+    if (!/^[a-z0-9][a-z0-9.:@/_-]*$/i.test(image))
       throw Error("请先配置本地容器镜像");
     const path = await this.folder(sid);
     const name = "foreman-" + uid();
@@ -223,12 +229,4 @@ export class Tools {
     }
     return state;
   }
-}
-function imageType(data) {
-  if (data.subarray(0, 3).equals(Buffer.from([255, 216, 255])))
-    return "image/jpeg";
-  if (data.subarray(1, 4).toString() === "PNG") return "image/png";
-  if (data.subarray(0, 3).toString() === "GIF") return "image/gif";
-  if (data.subarray(8, 12).toString() === "WEBP") return "image/webp";
-  return null;
 }

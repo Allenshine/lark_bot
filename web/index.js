@@ -27,7 +27,8 @@ const titles = {
   jobs: "后台任务",
   wiki: "知识库",
   trace: "执行记录",
-  usage: "模型用量",
+  stories: "需求澄清",
+  usage: "会话统计",
 };
 const states = {
   running: "运行中",
@@ -49,6 +50,7 @@ const localRooms = [
   { sid: "studio/plan", alias: "话题 · 本周计划" },
   { sid: "private", alias: "与工头私聊" },
 ];
+let statsDays = 7;
 let state = null,
   sid = "",
   view = "chat",
@@ -118,6 +120,11 @@ function rich(text) {
   return p;
 }
 function component(x, mid) {
+  if (x.tag === "chart")
+    return histogram(
+      "图表数据",
+      x.chart_spec.data[0].values.map((d) => [d.label, d.value]),
+    );
   if (x.tag === "markdown") return rich(x.content);
   if (x.tag === "hr") return el("hr");
   if (x.tag === "button")
@@ -167,7 +174,22 @@ function message(m) {
     node.append(card);
   } else {
     const bubble = rich(
-      m.body.text || m.body.zh_cn?.content?.[0]?.[0]?.text?.trim() || "附件",
+      m.body.text ||
+        m.body.zh_cn?.content
+          ?.map((line) =>
+            line
+              .map((x) =>
+                x.tag === "emotion"
+                  ? ":" + x.emoji_type + ":"
+                  : x.tag === "at"
+                    ? "@" + (x.user_name || x.user_id)
+                    : x.text || "",
+              )
+              .join(""),
+          )
+          .join("\n")
+          .trim() ||
+        "附件",
     );
     bubble.className = "bubble";
     node.append(bubble);
@@ -296,6 +318,7 @@ function feed() {
             "使用 /sleep 5m 检查结果 或 /routine 0 9 * * 1-5 整理计划 创建任务。",
           ),
         ];
+  if (view === "stories") return storiesView();
   if (view === "wiki") {
     const nodes = state.pages.map((p) => {
       const node = record(
@@ -313,6 +336,25 @@ function feed() {
       );
       return node;
     });
+    for (const p of state.proposals)
+      nodes.unshift(
+        record(
+          p.title,
+          "手册审阅 · " + p.id,
+          {
+            open: "待审阅",
+            published: "已发布",
+            declined: "退回",
+            stale: "需要重新审阅",
+          }[p.state] +
+            " · " +
+            p.reviewer,
+        ),
+      );
+    for (const p of state.sources)
+      nodes.unshift(
+        record(p.name, "来源 · " + p.kind, p.error || "同步于 " + date(p.last)),
+      );
     return nodes.length
       ? nodes
       : [
@@ -322,27 +364,208 @@ function feed() {
           ),
         ];
   }
-  const total = (key) => state.usage.reduce((n, u) => n + u[key], 0);
-  const high = Math.max(1, ...state.usage.map((u) => u.input + u.output));
-  return [
-    metrics({
-      "输入 tokens": total("input"),
-      "输出 tokens": total("output"),
-      "缓存 tokens": total("cached"),
-    }),
-    ...state.usage.map((u) => {
-      const node = record(
-        u.model + " · " + u.speaker,
-        u.day + " · " + u.sid,
-        u.rounds + " 轮　" + (u.input + u.output) + " tokens",
+
+  return statsView(state.report);
+}
+
+function storiesView() {
+  const names = {
+    draft: "草稿",
+    pending: "等待确认",
+    ready: "待合并",
+    applied: "已合并",
+  };
+  if (!state.stories.length)
+    return [
+      blank(
+        "还没有需求记录",
+        "先用 /remember 标题 | 需求正文 保存原文，再发送 /story new 笔记编号。",
+      ),
+    ];
+  const output = [];
+  for (const item of state.stories) {
+    const solved = item.questions.filter((q) => q.choice != null).length;
+    const block = record(
+      item.name,
+      names[item.state] +
+        "  ·  第 " +
+        item.round +
+        " 轮  ·  " +
+        date(item.updated),
+      "编号 " +
+        item.id +
+        "　负责人 " +
+        item.owner +
+        "　已澄清 " +
+        solved +
+        " / " +
+        item.questions.length +
+        " 项",
+    );
+    for (const q of item.questions) {
+      const box = el("details", null, "decision");
+      box.dataset.fold = q.id;
+      box.append(
+        el(
+          "summary",
+          (q.choice == null ? "待确认" : "已选择") + "　" + q.question,
+        ),
+        el("p", "原文　" + q.before),
       );
-      const graph = el("progress");
-      graph.max = high;
-      graph.value = u.input + u.output;
-      node.append(graph);
-      return node;
+      q.options.forEach((option, n) =>
+        box.append(
+          el(
+            "p",
+            (q.choice === n ? "✓　" : "　　") + option,
+            q.choice === n ? "agreed" : "",
+          ),
+        ),
+      );
+      block.append(box);
+    }
+    if (item.context.length) {
+      const notes = el("details", null, "decision");
+      notes.dataset.fold = item.id;
+      notes.append(el("summary", "需求背景 · " + item.context.length + " 条"));
+      for (const n of item.context)
+        notes.append(
+          el("p", (n.kind === "issue" ? "问题" : "纪要") + "　" + n.content),
+        );
+      block.append(notes);
+    }
+    if (item.receipt)
+      block.append(
+        el("p", "已合并 " + item.receipt.count + " 处修改", "agreed"),
+      );
+    if (item.state === "ready" && state.demo)
+      block.append(
+        button("查看合并预览", async () => {
+          switchTo("chat");
+          await send("/story preview " + item.id);
+        }),
+      );
+    output.push(block);
+  }
+  return output;
+}
+function histogram(title, rows) {
+  const block = el("section", null, "chart");
+  block.append(el("h3", title));
+  const max = Math.max(1, ...rows.map(([, v]) => Math.abs(v)));
+  for (const [label, value, description] of rows) {
+    const row = el("div", null, "chart-row");
+    const bar = el("progress");
+    bar.max = max;
+    bar.value = Math.abs(value);
+    bar.setAttribute("aria-label", label);
+    row.append(el("span", label), bar, el("b", Number(value).toLocaleString()));
+    if (description) row.append(el("small", description));
+    block.append(row);
+  }
+  return block;
+}
+function statsView(report) {
+  if (!report) return [];
+  const { ledger, clarity } = report;
+  const tabs = el("div", null, "period");
+  for (const n of [1, 7, 30, 90]) {
+    tabs.append(
+      button(
+        "近 " + n + " 天",
+        async () => {
+          statsDays = n;
+          snapshot = "";
+          await refresh();
+        },
+        n === statsDays ? "primary" : "",
+      ),
+    );
+  }
+  const duration = (ms) => (ms == null ? "—" : (ms / 1000).toFixed(1) + " 秒");
+  const output = [
+    tabs,
+    metrics({
+      处理轮次: report.total,
+      正常结束: report.finished,
+      等待确认: report.waiting,
+      执行失败: report.failed,
     }),
+    record(
+      "中位耗时 " + duration(report.median) + "　P95 " + duration(report.p95),
+      "近 " + report.days + " 天",
+      "参与 " +
+        report.users +
+        " 人　后台任务 " +
+        report.active +
+        " 个　触发 " +
+        report.fired +
+        " 次",
+    ),
   ];
+  if (report.daysActive.length)
+    output.push(
+      histogram(
+        "每日处理轮次",
+        report.daysActive.map((d) => [
+          d.day.slice(5),
+          d.total,
+          d.tokens.toLocaleString() + " tokens　失败 " + d.failed + " 次",
+        ]),
+      ),
+    );
+  output.push(
+    metrics({
+      "输入 tokens": ledger.input,
+      "输出 tokens": ledger.output,
+      "缓存 tokens": ledger.cached,
+    }),
+  );
+  if (ledger.models.length)
+    output.push(
+      histogram(
+        "各模型用量",
+        ledger.models.map((m) => [
+          m.name,
+          m.input + m.output,
+          m.unpriced ? "未配置单价" : "估算费用 " + m.cost.toFixed(4),
+        ]),
+      ),
+    );
+  if (report.tools.length)
+    output.push(
+      histogram(
+        "工具调用",
+        report.tools.map((t) => [
+          t.name,
+          t.total,
+          "失败 " + t.failed + " 次　子任务调用 " + t.child + " 次",
+        ]),
+      ),
+    );
+  if (report.surveys)
+    output.push(
+      histogram(
+        "回答反馈",
+        ["解决", "部分解决", "未解决"].map((name, i) => [
+          name,
+          report.ratings[i],
+        ]),
+      ),
+    );
+  output.push(
+    record(
+      "已回答 " + clarity.answered + " / " + clarity.questions + " 个问题",
+      "需求澄清",
+      clarity.count + " 项需求，已合并 " + clarity.merged + " 项",
+    ),
+  );
+  if (report.warnings.length) {
+    const block = record("异常记录", "共 " + report.warningCount + " 条");
+    for (const entry of report.warnings)
+      block.append(el("p", stamp(entry.at) + " · " + entry.reason));
+    output.push(block);
+  }
+  return output;
 }
 function renderRooms() {
   const sessions = new Map(
@@ -459,7 +682,13 @@ async function refresh() {
   working = true;
   const requested = sid;
   try {
+    const current = view;
     const next = await api("/api/state?sid=" + encodeURIComponent(sid));
+    if (current === "usage")
+      next.report = await api(
+        "/api/stats?sid=" + encodeURIComponent(sid) + "&days=" + statsDays,
+      );
+    if (current !== view) return;
     if (requested !== sid) return;
     if (!sid && (next.demo || next.sessions.length)) {
       sid = next.demo ? "studio" : next.sessions[0].sid;
