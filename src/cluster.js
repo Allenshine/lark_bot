@@ -1,3 +1,4 @@
+import { setTimeout as pause } from "node:timers/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import { uid, now, clean } from "./store.js";
 import { Models, isCodex } from "./models.js";
@@ -37,15 +38,19 @@ export class Cluster {
     });
   }
   upgrade(req, socket, head) {
-    const token = this.config.WORKER_TOKEN;
+    const name = workerId.safeParse(req.url.slice("/worker/".length));
+    if (!name.success || this.nodes.has(name.data)) return socket.destroy();
+    const keyring = this.config.workerKeys;
+    const token = keyring?.size
+      ? keyring.get(name.data)
+      : this.config.WORKER_TOKEN;
     if (
       !token ||
       req.headers.origin ||
       !matches(req.headers.authorization, "Bearer " + token)
     )
       return socket.destroy();
-    const name = workerId.safeParse(req.url.slice("/worker/".length));
-    if (!name.success || this.nodes.has(name.data)) return socket.destroy();
+
     this.ws.handleUpgrade(req, socket, head, (ws) =>
       this.register(name.data, ws),
     );
@@ -79,6 +84,12 @@ export class Cluster {
         }
         const request = this.requests.get(frame.id);
         if (!request || request.node !== node) return;
+        if (
+          frame.type === "partial" &&
+          typeof frame.text === "string" &&
+          frame.text.length <= 1600
+        )
+          request.draft(frame.text);
         if (frame.type === "error") request.finish(Error(clean(frame.reason)));
         if (frame.type === "result") {
           const response = z
@@ -118,14 +129,59 @@ export class Cluster {
       })),
     ];
   }
-  assign(chat, name) {
+  route(chat) {
+    const name = this.db.get("route", chat, "main");
+    const info = this.db.get("routePolicy", chat, {});
+    const strict =
+      name !== "main" && info.name === name && info.strict === true;
+    const node = this.nodes.get(name);
+    return {
+      name,
+      strict,
+      generation: info.generation || 0,
+      online: name === "main" || !!node?.models.length,
+    };
+  }
+  held(chat) {
+    const { strict, online, name } = this.route(chat);
+    return strict && (!online || this.nodes.get(name)?.busy >= 4);
+  }
+  assign(chat, name, strict = false) {
     if (name !== "main" && !this.nodes.get(name)?.models.length)
       throw Error("该节点未连接或尚未就绪");
-    return this.db.put("route", chat, name);
+    if (name === "main" && strict) throw Error("主节点无需指定严格路由");
+    const previous = this.route(chat);
+    if (previous.name === name && previous.strict === strict) return name;
+    const info = {
+      name,
+      strict,
+      generation: previous.generation + 1,
+      changed: now(),
+    };
+    this.db.transaction(() => {
+      this.db.put("route", chat, name);
+      this.db.put("routePolicy", chat, info);
+      this.db.log(chat, "gateway.changed", info);
+    });
+    for (const request of this.requests.values())
+      if (request.chat === chat) request.cancel(Error("路由已变更"));
+    return name;
   }
   async respond(ctx) {
     const { run, signal } = ctx;
-    const route = this.db.get("route", run.chat, "main");
+    const state = this.route(run.chat);
+    const route = state.name;
+    const valid = () => this.route(run.chat).generation === state.generation;
+    const enforce = () => {
+      if (!valid()) throw Error("本次模型请求期间路由已变更，请重试");
+    };
+    const local = async () => {
+      if (state.strict)
+        throw Error("严格路由禁止回退，请检查节点状态、模型、附件和额度设置");
+      const result = await this.local.respond(ctx);
+      enforce();
+      return result;
+    };
     const node = this.nodes.get(route);
     if (
       route === "main" ||
@@ -134,15 +190,28 @@ export class Cluster {
       ctx.files?.length ||
       run.dm
     )
-      return this.local.respond(ctx);
-    if (node?.models.includes(run.model) && node.busy < 4) {
+      return local();
+    if (state.strict && node?.models.includes(run.model) && node.busy >= 4) {
+      ctx.step("等待工作节点释放并发名额");
+      while (node.busy >= 4 && this.nodes.get(route) === node) {
+        await pause(120, undefined, { signal });
+        enforce();
+      }
+    }
+    if (
+      node?.models.includes(run.model) &&
+      node.busy < 4 &&
+      this.nodes.get(route) === node
+    ) {
       try {
         ctx.step("节点 " + route + " 正在处理");
         const result = await this.query(node, ctx);
+        enforce();
         this.db.log(run.sid, "gateway.done", { route }, run.id);
         return result;
       } catch (err) {
         signal.throwIfAborted();
+        enforce();
         this.db.log(
           run.sid,
           "gateway.error",
@@ -151,10 +220,10 @@ export class Cluster {
         );
       }
     }
-    ctx.step("节点暂不可用，转到主节点");
-    return this.local.respond(ctx);
+    if (!state.strict) ctx.step("节点暂不可用，转到主节点");
+    return local();
   }
-  query(node, { run, messages, functions, signal }) {
+  query(node, { run, messages, functions, signal, onText }) {
     signal.throwIfAborted();
     const id = uid();
     const payload = encode({
@@ -164,6 +233,11 @@ export class Cluster {
       functions,
       model: run.model,
       effort: run.effort,
+      source: run.source,
+      provenance: run.provenance,
+      title: run.title,
+      review: !!run.review,
+      story: !!run.story,
     });
     return new Promise((resolve, reject) => {
       node.busy++;
@@ -182,7 +256,15 @@ export class Cluster {
         finish(err);
       };
       const stop = () => cancel(signal.reason);
-      this.requests.set(id, { node, finish });
+      this.requests.set(id, {
+        node,
+        finish,
+        cancel,
+        chat: run.chat,
+        draft: (v) => {
+          if (!signal.aborted) onText?.(v);
+        },
+      });
       signal.addEventListener("abort", stop, { once: true });
       node.ws.send(payload, (err) => {
         if (err) finish(err);
@@ -240,8 +322,28 @@ export function connectWorker(url, name, config, models = new Models(config)) {
         throw Error("节点拒绝请求");
       const ctrl = new AbortController();
       inflight.set(id, ctrl);
+      let lastDraft = 0;
       const result = await models.respond({
-        run: { model: frame.model, effort: frame.effort, payer: "team" },
+        run: {
+          model: frame.model,
+          effort: frame.effort,
+          payer: "team",
+          source: frame.source,
+          provenance: frame.provenance,
+          title: frame.title,
+          review: frame.review,
+          story: frame.story,
+        },
+        onText: (text) => {
+          if (
+            ctrl.signal.aborted ||
+            ws.readyState !== WebSocket.OPEN ||
+            now() - lastDraft < 400
+          )
+            return;
+          lastDraft = now();
+          ws.send(encode({ type: "partial", id, text: text.slice(0, 1500) }));
+        },
         messages: frame.messages,
         functions: frame.functions,
         files: [],

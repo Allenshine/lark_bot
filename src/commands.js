@@ -1,3 +1,4 @@
+import { prepareDispatch } from "./dispatch.js";
 import { readPortion } from "./file-text.js";
 import { account } from "./account.js";
 import { choices, feedbackTotals } from "./feedback.js";
@@ -41,7 +42,7 @@ const groups = [
   ],
   [
     "管理",
-    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /subscribe · /hook · /watch · /doc · /review · /browser · /db · /sql",
+    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /wake · /subscribe · /hook · /watch · /doc · /review · /browser · /db · /sql",
   ],
 ];
 const usage = {
@@ -154,6 +155,7 @@ export async function command(e, m, s) {
       if (!r || !["failed", "stopped"].includes(r.state))
         return reply("没有可以恢复的任务");
       if (r.speaker !== speaker) admin();
+      if (r.dispatch) return reply("请在原会话重新发起 /wake 并确认投递");
       return reply(e.retry(r) ? "已安排重试" : "该轮已经重试过");
     }
     case "/debug": {
@@ -173,13 +175,30 @@ export async function command(e, m, s) {
     }
     case "/gateway": {
       admin();
-      if (a) e.models.assign(chat, a);
-      const route = db.get("route", chat, "main");
+      if (a) {
+        if ((b && b !== "strict") || rest.length || (m.dm && b))
+          throw Error("严格路由仅能在群里使用 /gateway 节点名 strict");
+        e.models.assign(chat, a, b === "strict");
+        e.pump();
+        e.work.tick();
+      }
+      const queued = db.first(
+        "SELECT count(*) n FROM queue WHERE state='pending' AND json_extract(body,'$.chat')=?",
+        chat,
+      ).n;
+      const policy = e.models.route(chat);
+      const route =
+        policy.name +
+        (policy.strict ? " · 严格路由" : "") +
+        (policy.online ? " · 在线" : " · 离线") +
+        (policy.strict && !policy.online ? "，新任务保留在队列中" : "");
       return show(
         "群模型路由",
         "当前配置 " +
           route +
-          "\n" +
+          "\n群内等待执行 " +
+          queued +
+          " 条\n" +
           e.models
             .status()
             .map((n) => n.name + " · " + n.models.join("、"))
@@ -854,6 +873,8 @@ export async function command(e, m, s) {
           (row.noticeError ? "。群提示暂未发送，将自动重试。" : ""),
       );
     }
+    case "/wake":
+      return prepareDispatch(e, m, arg);
     case "/send": {
       admin();
       const dest = db.get("session", a || "");

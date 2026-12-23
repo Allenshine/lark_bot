@@ -115,6 +115,34 @@ test(
     await page.locator("#text").press("Enter");
     await seen("完成工作");
     assert.equal(await page.locator("#feed .chart progress").count(), 2);
+    const ask = async (q) => {
+      await page.locator("#text").fill(q);
+      await page.locator("#text").press("Enter");
+    };
+    await send("/name 排期", { chat: "studio", thread: "test", root: "plan" });
+    await ask("/wake 排期 | 帮我检查周五的排期");
+    await seen("确认跨会话任务");
+    await click("确认投递");
+    await engine.drain();
+    await engine.delivery.retryUpdates([]);
+    await seen("目标会话已处理");
+    assert.equal(db.list("run", "studio/plan").length, 1);
+    await ask("/parallel 评估计划 | 查看设计 | 核对联调 | 检查资源");
+    await seen("查看完整结果");
+    while (engine.work.active.size)
+      await Promise.all([...engine.work.active.values()].map((x) => x.job));
+    await engine.drain();
+    await engine.delivery.retryUpdates([]);
+    await seen("后台分析已结束");
+    await click("查看 2");
+    await seen("返回任务列表");
+    assert.ok(
+      await page
+        .locator("#feed")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    await click("返回任务列表");
+    await seen("已完成 3 / 3");
     assert.deepEqual(errors, []);
   },
 );

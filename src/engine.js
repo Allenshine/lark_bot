@@ -1,3 +1,9 @@
+import { boardAction } from "./task-board.js";
+import {
+  confirmDispatch,
+  runDispatched,
+  reconcileDispatch,
+} from "./dispatch.js";
 import { changeView } from "./run-card.js";
 import { updateAccount } from "./account.js";
 import { recordRating } from "./feedback.js";
@@ -117,7 +123,14 @@ export class Engine {
     if (this.stopped) return;
     for (const input of this.db.pending()) {
       if (this.pending.size >= this.config.WORKERS) break;
-      if (this.pending.has(input.sid) || !this.db.claim(input.key)) continue;
+      if (this.pending.has(input.sid)) continue;
+      if (
+        this.models.held(input.chat) &&
+        this.allowed(input.speaker, input.chat) &&
+        !this.db.get("removed", input.chat)
+      )
+        continue;
+      if (!this.db.claim(input.key)) continue;
       if (input.source === "onboard" && !this.welcome.valid(input)) {
         this.db.finish([input.key], "cancelled");
         continue;
@@ -129,8 +142,11 @@ export class Engine {
         this.db.finish([input.key], "failed");
         continue;
       }
-      const task = this.runtime
-        .execute(input)
+      const task = (
+        input.dispatch
+          ? runDispatched(this, input)
+          : this.runtime.execute(input)
+      )
         .catch((e) => {
           this.db.log(input.sid, "runtime.error", {
             message: clean(e.message),
@@ -139,6 +155,7 @@ export class Engine {
         })
         .finally(() => {
           this.pending.delete(input.sid);
+          if (input.dispatch) reconcileDispatch(this);
           this.pump();
         });
       this.pending.set(input.sid, task);
@@ -207,7 +224,10 @@ export class Engine {
     };
     every(350, () => this.pump());
     every(1000, () => this.jobs.tick());
-    every(1000, () => this.delivery.retryUpdates(this.config.MODELS));
+    every(1000, () => {
+      reconcileDispatch(this);
+      return this.delivery.retryUpdates(this.config.MODELS);
+    });
     every(1000, () => this.work.tick());
     every(10000, () => this.directory.reconcile());
     every(60000, () => this.rooms.sweep());
@@ -429,7 +449,16 @@ export class Engine {
       const until = now() + 1000;
       db.put("forward", m.sid, { key: m.key, until, speaker: m.speaker });
       this.enqueue(m, until);
-    } else this.enqueue(m);
+    } else {
+      const held = this.models.held(m.chat);
+      this.enqueue(m);
+      if (
+        held &&
+        db.first("SELECT state FROM queue WHERE key=?", m.key)?.state ===
+          "pending"
+      )
+        await delivery.reaction(m, "OneSecond");
+    }
     db.put("delivery", m.key, true);
     return "queued";
   }
@@ -520,6 +549,8 @@ export class Engine {
       now() - p.created > 14 * 86400000
     )
       return false;
+    if (p.kind === "board") return boardAction(this.work, p, who, key);
+    if (p.kind === "dispatch") return confirmDispatch(this, p, who, key);
     if (["account", "usage"].includes(p.kind)) {
       if (p.speaker !== who) return false;
     } else if (p.kind === "model") {
@@ -606,7 +637,15 @@ export class Engine {
       for (const p of db.list("panel", sid, -1)) {
         if (
           p.state === "open" &&
-          ["choice", "model", "ack", "account", "usage"].includes(p.kind)
+          [
+            "choice",
+            "model",
+            "ack",
+            "account",
+            "usage",
+            "dispatch",
+            "board",
+          ].includes(p.kind)
         )
           db.put("panel", p.id, { ...p, state: "cancelled" });
       }
@@ -628,6 +667,7 @@ export class Engine {
   }
   retry(run) {
     const previous = this.db.get("request", run.id);
+    if (previous?.dispatch) return false;
     if (
       !previous ||
       run.retried ||

@@ -20,6 +20,7 @@
     "setup": "node scripts/setup.js",
     "bot": "node scripts/bot.js",
     "test:ui": "node --test test/ui.integration.js",
+    "test:cluster": "node --test test/cluster.integration.js",
     "test:journey": "node --test test/conversation.integration.js",
     "test:vision": "node scripts/multimodal.js",
     "connect": "node scripts/connect.js"

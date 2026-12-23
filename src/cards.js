@@ -79,6 +79,7 @@ const triggers = {
   hook: "外部事件",
   recover: "恢复执行",
   transfer: "跨会话通知",
+  dispatch: "📩 跨会话任务",
   onboard: "入群",
   browser: "浏览器已交还",
   retry: "重试",
@@ -174,7 +175,7 @@ export function progress(
     if (run.activeChildren)
       actions.push(button("中断子任务", run.id, "children"));
   }
-  if (["failed", "stopped"].includes(run.state))
+  if (!run.dispatch && ["failed", "stopped"].includes(run.state))
     actions.push(
       button(
         run.state === "failed" ? "重试" : "恢复",
@@ -230,7 +231,132 @@ export function modelPicker(session, models) {
     "修改从下一轮开始生效",
   );
 }
+function workCard(p) {
+  const statuses = {
+    pending: "等待执行",
+    running: "执行中",
+    complete: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+  };
+  const done = p.entries.filter((x) => x.state === "complete").length;
+  const failed = p.entries.filter((x) => x.state === "failed").length;
+  const stopped = p.entries.filter((x) => x.state === "cancelled").length;
+  const total = p.entries.length;
+  const pending = total - done - failed - stopped;
+  const title =
+    p.phase === "cancelled"
+      ? "后台分析已取消"
+      : pending
+        ? "后台分析 · " + pending + " 项待完成"
+        : failed
+          ? "后台分析 · 有失败项"
+          : "后台分析已结束";
+  const color =
+    p.phase === "cancelled"
+      ? "grey"
+      : failed
+        ? "orange"
+        : pending
+          ? "blue"
+          : "green";
+  const body = [
+    md("**" + safe(p.question) + "**"),
+    md(
+      "已完成 " +
+        done +
+        " / " +
+        total +
+        (failed ? "　失败 " + failed : "") +
+        (stopped ? "　取消 " + stopped : ""),
+    ),
+  ];
+  const branch = p.entries.find((x) => x.id === p.selected);
+  if (branch) {
+    body.push(
+      { tag: "hr" },
+      md("**" + safe(branch.title) + "**"),
+      md(
+        safe(branch.status) +
+          "　" +
+          (branch.start
+            ? duration((branch.end || Date.now()) - branch.start) + " · "
+            : "") +
+          branch.tokens +
+          " tokens",
+      ),
+    );
+    if (branch.excerpt) body.push(md(safe(branch.excerpt)));
+    const buttonsForBranch = [button("返回任务列表", p.id, "all-tasks")];
+    if (["pending", "running"].includes(branch.state)) {
+      body.push(md("补充要求　`/tasks update " + branch.id + " 新要求`"));
+      buttonsForBranch.push(
+        button("中止这项", p.id, "stop-task:" + branch.id, "danger"),
+      );
+    }
+    body.push(...buttons(buttonsForBranch));
+  } else {
+    body.push(
+      md(
+        p.entries
+          .map(
+            (x, i) =>
+              String(i + 1) +
+              ". " +
+              safe(x.title) +
+              "　" +
+              statuses[x.state] +
+              (x.adjustments ? " · 已补充 " + x.adjustments + " 次" : ""),
+          )
+          .join("\n"),
+      ),
+    );
+    body.push(
+      ...buttons(
+        p.entries.map((x, i) =>
+          button("查看 " + (i + 1), p.id, "inspect-task:" + x.id),
+        ),
+      ),
+    );
+    if (pending) body.push(button("中止整批", p.id, "stop-batch", "danger"));
+  }
+  if (!pending && failed && p.phase !== "cancelled")
+    body.push(md("只重跑失败项　`/tasks retry " + p.batch + "`"));
+  body.push(md("查看完整结果　`/tasks " + p.batch + "`"));
+  return card(title, color, body);
+}
 export function ballot(p) {
+  if (p.kind === "board") return workCard(p);
+  if (p.kind === "dispatch") {
+    const state = {
+      preview: ["确认跨会话任务", "orange"],
+      declined: ["已取消发送", "grey"],
+      queued: ["已排队", "blue"],
+      complete: ["目标会话已处理", "green"],
+      failed: ["处理失败", "red"],
+      expired: ["任务已失效", "grey"],
+    }[p.phase];
+    const body = [
+      md("目标　" + safe(p.label)),
+      md("会话编号　`" + safe(p.destination) + "`"),
+      { tag: "div", text: plain("任务　" + p.question) },
+    ];
+    if (p.phase === "preview")
+      body.push(
+        md(
+          "确认后将使用目标会话的上下文和模型，答复保留在目标会话。15 分钟内有效。",
+        ),
+        ...buttons([
+          button("确认投递", p.id, "dispatch", "primary_filled"),
+          button("取消", p.id, "dismiss"),
+        ]),
+      );
+    else if (p.phase === "complete")
+      body.push(md("请到目标会话查看结果。为保护资料，答复不会回传。"));
+    else if (["failed", "expired"].includes(p.phase))
+      body.push(md("请先核实会话权限和原任务状态，需要时重新发起。"));
+    return card(...state, body);
+  }
   if (p.kind === "account" || p.kind === "usage") return accountCard(p);
   const done = p.state === "done";
   if (p.kind === "rating" && p.mode === "once") {

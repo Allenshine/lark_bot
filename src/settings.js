@@ -36,6 +36,7 @@ const options = z.object({
   TIME_ZONE: z.string().default("Asia/Shanghai"),
   PORT: z.coerce.number().int().min(0).max(65535).default(4317),
   WORKER_TOKEN: z.string().optional(),
+  WORKER_KEYS: z.string().default("{}"),
   CONTROL_TOKEN: z.string().optional(),
   HOOK_TOKEN: z.string().optional(),
   PERSONAL_KEYS: z.string().default("{}"),
@@ -77,6 +78,8 @@ export function settings(env, demo = false) {
       demo,
       root,
       WORKER_TOKEN: null,
+      WORKER_KEYS: undefined,
+      workerKeys: new Map(),
       HOOK_TOKEN: null,
       local: !!local,
       AI_BASE_URL: local,
@@ -150,7 +153,26 @@ export function settings(env, demo = false) {
     if (!env[item.key]) throw Error("请配置 " + item.key);
     targets.set(name, { ...item, secret: env[item.key] });
   }
-  return { ...v, demo, root, personal, targets };
+  const names = z
+    .record(
+      z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),
+      z.string().regex(/^NODE_SECRET_[A-Z0-9_]+$/),
+    )
+    .parse(JSON.parse(v.WORKER_KEYS));
+  const workerKeys = new Map();
+  const used = new Set([v.CONTROL_TOKEN, v.HOOK_TOKEN, v.WORKER_TOKEN]);
+  for (const [name, key] of Object.entries(names)) {
+    if (
+      name === "main" ||
+      !env[key] ||
+      env[key].length < 24 ||
+      used.has(env[key])
+    )
+      throw Error("工作节点需要独立的有效密钥");
+    used.add(env[key]);
+    workerKeys.set(name, env[key]);
+  }
+  return { ...v, demo, root, personal, targets, workerKeys };
 }
 export function missing(config) {
   const errors = [];

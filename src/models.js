@@ -110,7 +110,7 @@ export class Models {
         if (run.effort === "auto") request.reasoning_effort = "none";
         if (
           !files?.length &&
-          ["chat", "callback", "api"].includes(run.source) &&
+          ["chat", "callback", "api", "dispatch"].includes(run.source) &&
           !run.story
         ) {
           let details = {};
@@ -151,7 +151,7 @@ export class Models {
           !run.review &&
           !run.story &&
           !files?.length &&
-          run.source === "chat"
+          ["chat", "dispatch"].includes(run.source)
         ) {
           const last = request.messages.at(-1);
           if (last?.role === "user")

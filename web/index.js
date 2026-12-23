@@ -134,6 +134,8 @@ function component(x, mid) {
       x.chart_spec.data[0].values.map((d) => [d.label, d.value]),
     );
   if (x.tag === "markdown") return rich(x.content);
+  if (x.tag === "div" && x.text?.tag === "plain_text")
+    return el("p", x.text.content);
   if (x.tag === "hr") return el("hr");
   if (x.tag === "button")
     return button(

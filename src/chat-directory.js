@@ -39,6 +39,7 @@ export class ChatDirectory {
       topic,
       copy,
       route,
+      strict: this.engine.models.route(m.chat).strict,
       selected: choice.model,
       effort: choice.effort,
       phase: "prepared",
@@ -108,7 +109,15 @@ export class ChatDirectory {
           assigned,
         });
       } else {
-        if (row.route !== "main") db.put("route", dest.chat, row.route);
+        if (row.route !== "main") {
+          db.put("route", dest.chat, row.route);
+          db.put("routePolicy", dest.chat, {
+            name: row.route,
+            strict: !!row.strict,
+            generation: 1,
+            changed: now(),
+          });
+        }
         this.engine.session(dest);
         this.engine.update(dest.sid, {
           model:

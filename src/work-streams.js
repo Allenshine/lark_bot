@@ -1,3 +1,9 @@
+import {
+  showBoard,
+  updateBoard,
+  supplement,
+  retryFailures,
+} from "./task-board.js";
 import { id, hash, now, clip, clean } from "./store.js";
 import { reviewPrompt, reviewHeading } from "./review-flow.js";
 import { selection } from "./plans.js";
@@ -46,7 +52,13 @@ export class WorkStreams {
       ),
     }));
   }
-  create(target, title, questions, request = target.key || target.id) {
+  create(
+    target,
+    title,
+    questions,
+    request = target.key || target.id,
+    retry = null,
+  ) {
     if (
       !title ||
       title.length > 300 ||
@@ -89,7 +101,12 @@ export class WorkStreams {
       parent: target.id,
     };
     this.db.transaction(() => {
-      for (const question of questions) {
+      if (retry) {
+        batch.previous = retry.prior.id;
+        batch.context = retry.prior.context;
+        this.db.put("batch", retry.prior.id, { ...retry.prior, followUp: key });
+      }
+      for (const [index, question] of questions.entries()) {
         const branch = {
           ...data,
           id: id(),
@@ -104,6 +121,20 @@ export class WorkStreams {
           status: "排队中",
           steps: [],
         };
+        if (retry) {
+          const original = retry.rows[index];
+          branch.context = original.context;
+          if (original.state !== "failed") {
+            Object.assign(branch, {
+              state: original.state,
+              answer: original.answer,
+              status:
+                original.state === "complete" ? "沿用上一次结果" : "已取消",
+              reused: original.id,
+              end: now(),
+            });
+          }
+        }
         batch.branches.push(branch.id);
         this.db.put("branch", branch.id, branch);
       }
@@ -133,6 +164,7 @@ export class WorkStreams {
         this.db.put("branch", branch.id, branch);
       }
       this.finalize(batch.id);
+      updateBoard(this, batch.id);
     }
   }
   tick() {
@@ -146,6 +178,7 @@ export class WorkStreams {
         this.cancel(batch, batch.id);
         continue;
       }
+      if (this.e.models.held(batch.chat)) continue;
       const running = this.children(batch).filter(
         (b) => b.state === "running",
       ).length;
@@ -177,6 +210,7 @@ export class WorkStreams {
       b.status = clip(clean(text), 160);
       b.steps.push(b.status);
       db.put("branch", b.id, b);
+      updateBoard(this, batch.id);
       db.log(b.sid, "branch.step", { batch: batch.id, text: b.status }, b.id);
     };
     try {
@@ -238,6 +272,7 @@ export class WorkStreams {
         );
       }
       if (!this.closed) this.finalize(batch.id);
+      updateBoard(this, batch.id);
     }
   }
   finalize(key) {
@@ -321,6 +356,7 @@ export class WorkStreams {
       });
     });
     if (single) this.finalize(group.id);
+    updateBoard(this, group.id);
     return true;
   }
   describe(input, key) {
@@ -342,15 +378,16 @@ export class WorkStreams {
     if (cmd === "/parallel") {
       const [goal, ...questions] = arg.split("|").map((x) => x.trim());
       const item = this.create(m, goal, questions);
-      const sent = await reply(
-        "已安排 " +
-          item.branches.length +
-          " 个后台分析。发送 `/tasks " +
-          item.id +
-          "` 查看进度。",
-      );
-      this.tick();
-      return sent;
+      return this.present(item, reply);
+    }
+    if (cmd === "/tasks" && arg.startsWith("update ")) {
+      const parts = /^update\s+(\S+)\s+([\s\S]+)$/.exec(arg);
+      if (!parts) throw Error("/tasks update 分支编号 新要求");
+      supplement(this, m, parts[1], parts[2]);
+      return reply("已给指定分支补充要求，其他分支继续处理。");
+    }
+    if (cmd === "/tasks" && arg.startsWith("retry ")) {
+      return this.present(retryFailures(this, m, arg.slice(6).trim()), reply);
     }
     if (cmd === "/tasks" && arg) return reply(this.describe(m, arg));
     const lines = this.batches(m.sid, true)
@@ -368,6 +405,20 @@ export class WorkStreams {
         );
       });
     return reply(lines.join("\n") || "还没有独立分析任务");
+  }
+  async present(item, reply) {
+    const displayed = await this.e.delivery.soft(item.sid, () =>
+      showBoard(this, item),
+    );
+    this.tick();
+    if (displayed) return true;
+    return reply(
+      "已安排 " +
+        item.branches.length +
+        " 个后台分析。发送 `/tasks " +
+        item.id +
+        "` 查看进度。",
+    );
   }
   async close() {
     this.closed = true;

@@ -71,7 +71,7 @@ export function catalog(engine, run, signal, step, child = false) {
         ({ ref }) => tools.review(ref),
       );
   }
-  if (!child) {
+  if (!child && run.provenance !== "dispatch") {
     add(
       "chart",
       "用户要求对现有数值绘图时，向当前会话发送图表",
@@ -200,9 +200,9 @@ export function catalog(engine, run, signal, step, child = false) {
           title: str.max(300),
           questions: z.array(str.max(1800)).min(1).max(8),
         },
-        ({ title, questions }) => {
+        async ({ title, questions }) => {
           const b = engine.work.create(run, title, questions);
-          engine.work.tick();
+          await engine.work.present(b, async () => true);
           return { id: b.id, branches: b.branches, queued: true };
         },
       );

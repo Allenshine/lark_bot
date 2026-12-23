@@ -74,6 +74,7 @@ function startRun(engine, input) {
     provenance: input.provenance || source,
     story: input.story,
     review: input.review,
+    dispatch: input.dispatch,
     depth,
     model,
     payer,
@@ -164,6 +165,7 @@ export class Runtime {
       input.files?.length ||
       input.fresh ||
       slot.run.review ||
+      slot.run.dispatch ||
       input.story ||
       slot.run.story ||
       !["chat", "api", "callback", "reaction"].includes(input.source) ||
@@ -288,6 +290,8 @@ export class Runtime {
       if (!child) await this.absorb(slot);
       limit(engine, run);
       if (!child) delete run.draft;
+      const cwd = await engine.tools.folder(run.sid);
+      signal.throwIfAborted();
       const result = await engine.models.respond({
         run,
         messages,
@@ -295,7 +299,7 @@ export class Runtime {
         signal,
         step,
         functions: kit.definitions,
-        cwd: await engine.tools.folder(run.sid),
+        cwd,
         onText: child
           ? undefined
           : (value) => {

@@ -188,6 +188,37 @@ test(
     const bell = posts.slice(start).filter((x) => x.type === "post");
     assert.equal(bell.length, 2);
     assert.match(postSummary(bell[1].body), /交付测试报告/);
+    await say("@_bot /name 数学讨论", { root: "topic-c", thread: "thread-c" });
+    const cut = posts.length;
+    await say("@_bot /wake 数学讨论 | 只回复数字，7 加 8 是多少？");
+    const transfer = db.list("panel").find((x) => x.kind === "dispatch");
+    assert.ok(transfer?.mid);
+    await event(clickKind, click(transfer, "dispatch"));
+    await event(clickKind, click(transfer, "dispatch"));
+    await engine.delivery.retryUpdates([]);
+    assert.equal(db.get("panel", transfer.id).phase, "complete");
+    const body = posts.slice(cut).filter((x) => x.type === "post");
+    assert.equal(body.length, 1);
+    assert.ok(body[0].thread && body[0].path.endsWith("/topic-c/reply"));
+    assert.match(postSummary(body[0].body), /15/);
+    await say("@_bot /parallel 算术 | 计算 2 加 3 | 计算 3 加 4", {
+      root: "topic-d",
+      thread: "thread-d",
+    });
+    while (engine.work.active.size)
+      await Promise.all([...engine.work.active.values()].map((x) => x.job));
+    await engine.drain();
+    await engine.delivery.retryUpdates([]);
+    const board = db.list("panel").find((x) => x.kind === "board");
+    assert.equal(board.phase, "complete");
+    assert.equal(board.entries.filter((x) => x.state === "complete").length, 2);
+    await event(clickKind, click(board, "inspect-task:" + board.entries[1].id));
+    assert.ok(edits.at(-1).path.endsWith("/" + board.mid));
+    await event(clickKind, click(board, "all-tasks"));
+    const summary = db.list("run", "studio/topic-d")[0];
+    assert.equal(summary.state, "done");
+    assert.ok(summary.tokens > 0);
+    assert.equal(db.list("dead").length, 0);
     const snap = engine.checks.snapshot();
     const keys = snap.checks.filter((x) => x.current).map((x) => x.key);
     for (const key of [

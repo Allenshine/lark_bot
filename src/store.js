@@ -192,7 +192,7 @@ export class Store {
     return this.rows(
       `SELECT * FROM queue AS q WHERE state='pending' AND due<=? AND
    NOT EXISTS(SELECT 1 FROM queue b WHERE b.sid=q.sid AND b.state='pending' AND b.seq<q.seq AND b.due<=?)
-   ORDER BY seq LIMIT 100`,
+   ORDER BY seq`,
       now(),
       now(),
     ).map((r) => JSON.parse(r.body));
@@ -211,7 +211,7 @@ export class Store {
   prune() {
     const day = 86400000;
     this.run(
-      "DELETE FROM queue WHERE state IN ('done','failed','joined') AND stamp<?",
+      "DELETE FROM queue WHERE state IN ('done','failed','joined','cancelled') AND stamp<?",
       now() - 7 * day,
     );
     this.run(
