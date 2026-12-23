@@ -1,0 +1,202 @@
+import { z } from "zod";
+import { clip, id } from "./store.js";
+import { formatTime } from "./jobs.js";
+
+const str = z.string().trim().min(1).max(2000);
+const choices = z.array(str.max(80)).min(2).max(6);
+export function catalog(engine, run, signal, step, child = false) {
+  const { db, jobs, library, tools, config, rooms } = engine;
+  const { sid, speaker } = run;
+  const admin = engine.admin(speaker) && run.dm && run.provenance === "chat";
+  const entries = new Map();
+  const add = (name, description, props, fn) => {
+    const schema = z.strictObject(props);
+    const parameters = z.toJSONSchema(schema, { target: "draft-7" });
+    delete parameters.$schema;
+    entries.set(name, {
+      schema,
+      fn,
+      description,
+      definition: { name, description, parameters },
+    });
+  };
+  add("history", "读取当前会话最近发言，仅用于回答本轮问题", {}, () =>
+    db
+      .list("incoming", sid, 30)
+      .reverse()
+      .map((m) => ({ speaker: m.speaker, text: clip(m.text, 400) })),
+  );
+  add(
+    "search",
+    "检索本会话的文档、笔记和操作手册",
+    { query: str },
+    ({ query }) => library.search(sid, query),
+  );
+  add("read_page", "打开检索结果中的一条知识", { key: str }, ({ key }) =>
+    library.read(sid, key),
+  );
+  add("files", "列出会话工作目录中的附件和产物", {}, () => tools.list(sid));
+  add("read_file", "读取当前会话的文本文件", { name: str }, async ({ name }) =>
+    clip((await tools.read(sid, name)).toString("utf8"), 12000),
+  );
+  add("tasks", "查看当前会话的后台任务", {}, () =>
+    jobs
+      .active(sid)
+      .map(({ id, kind, prompt, due }) => ({ id, kind, prompt, due })),
+  );
+  if (admin) {
+    add(
+      "read_doc",
+      "读取明确指定的飞书文档",
+      { token: str.regex(/^[A-Za-z0-9]+$/) },
+      ({ token }) => engine.port.document(token),
+    );
+    if (config.REVIEW_REPOS.length)
+      add(
+        "review",
+        "读取 GitHub PR 信息和变更用于代码审阅",
+        { ref: str },
+        ({ ref }) => tools.review(ref),
+      );
+  }
+  if (!child) {
+    add(
+      "reminder",
+      "按相对时间提醒或到指定时间继续当前任务。delay 使用 5m、2h、1d",
+      { prompt: str, delay: str },
+      (args) => {
+        const j = jobs.create(run, "clock", args.prompt, args);
+        return {
+          id: j.id,
+          time: formatTime(j.due, config.TIME_ZONE),
+          task: j.prompt,
+        };
+      },
+    );
+    add(
+      "schedule",
+      "按五段 cron 安排周期任务，仅在用户明确要求后调用",
+      { prompt: str, cron: str, fresh: z.boolean() },
+      (args) => {
+        const j = jobs.create(run, "cron", args.prompt, args);
+        return { id: j.id, next: formatTime(j.due, config.TIME_ZONE) };
+      },
+    );
+    add("cancel", "取消本人创建的任务", { key: str }, ({ key }) =>
+      jobs.cancel(sid, key, speaker, admin),
+    );
+    add(
+      "remember",
+      "将用户要求保存的内容写入会话笔记",
+      { title: str.max(100), text: str },
+      ({ title, text }) => library.save(sid, speaker, title, text),
+    );
+    add(
+      "write_file",
+      "在会话目录中创建文本文件，不覆盖已有文件",
+      { name: str, text: z.string().max(50000) },
+      ({ name, text }) => tools.write(sid, name, text),
+    );
+    if (admin)
+      add(
+        "deliver_file",
+        "将当前会话生成的文件交给请求者，仅用于其明确要求的交付",
+        { name: str },
+        async ({ name }) => {
+          const bytes = await tools.read(sid, name);
+          const image = /\.(png|jpg|jpeg|webp|gif)$/i.test(name);
+          const data = await engine.port.upload(name, bytes, image);
+          return {
+            message: await engine.delivery.send(
+              run,
+              image ? "image" : "file",
+              data,
+              run.id + "/file/" + name,
+            ),
+          };
+        },
+      );
+    add(
+      "ask",
+      "需要用户选择方案时，发出交互卡片并等待选择",
+      { question: str, options: choices },
+      async (args) => {
+        const p = await engine.ask(run, { ...args, kind: "choice" });
+        run.waiting = true;
+        return { waiting: p.id };
+      },
+    );
+    add(
+      "confirm",
+      "向当前消息明确提及的人收集确认，所有人确认后继续",
+      { question: str },
+      async (args) => {
+        const people = run.people?.length ? run.people : [speaker];
+        const p = await engine.ask(run, { ...args, people, kind: "ack" });
+        run.waiting = true;
+        return { waiting: p.id };
+      },
+    );
+    add(
+      "parallel",
+      "将两个或三个独立的只读问题交给并行分析任务，结果汇总后继续",
+      { questions: z.array(str).min(2).max(3) },
+      ({ questions }) => engine.parallel(run, questions, signal, step),
+    );
+    add(
+      "conclusion",
+      "仅在给出分析或排查结论时，申请在答案送达后收集一次评价",
+      { summary: str.max(140) },
+      ({ summary }) => {
+        run.feedback = summary;
+        return { ok: true };
+      },
+    );
+    if (admin && config.SANDBOX_IMAGE)
+      add(
+        "shell",
+        "在离线 Docker 工作目录中执行命令。不要将密钥写入命令",
+        { command: str },
+        ({ command }) => tools.execute(sid, command, signal),
+      );
+    if (
+      (admin ||
+        (run.dm && run.provenance === "browser" && engine.admin(speaker))) &&
+      config.BROWSER_ENABLED
+    )
+      add(
+        "browser",
+        "在独立无痕窗口查看公开网页，需要用户操作时选 handoff",
+        {
+          action: z.enum(["open", "read", "click", "handoff", "close"]),
+          value: z.string(),
+        },
+        async ({ action, value }) => {
+          const data = await rooms.use(sid, action, value);
+          if (action === "handoff") {
+            run.waiting = true;
+            await engine.delivery.text(
+              run,
+              "请打开本机控制台的「接管浏览器」，完成后点击「交还控制」。",
+            );
+          }
+          return data;
+        },
+      );
+  }
+  return {
+    definitions: Array.from(entries.values(), (x) => x.definition),
+    async invoke(call) {
+      signal.throwIfAborted();
+      const item = entries.get(call.name);
+      if (!item) throw Error("不可用的工具");
+      const args = item.schema.parse(call.args);
+      step(item.description.split(/[，。]/)[0]);
+      const callId = id();
+      db.log(sid, "tool.start", { name: call.name, callId, child }, run.id);
+      const result = await item.fn(args);
+      db.log(sid, "tool.finish", { name: call.name, callId, child }, run.id);
+      return clip(JSON.stringify(result) ?? "ok", 16000);
+    },
+  };
+}

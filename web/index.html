@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>工头 · 会话工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="12" fill="#2546cc" />
+          <path
+            fill="#fff"
+            d="M8 24v-2q0-8 8-11v7h2V9h4v9h2v-7q8 3 8 11v2zM6 26h28v3H6z"
+          /></svg
+        ><b>工头</b><span>Foreman</span>
+      </div>
+      <nav aria-label="工作台">
+        <button data-view="chat">会话</button>
+        <button data-view="jobs">后台任务</button>
+        <button data-view="wiki">知识库</button>
+        <button data-view="usage">用量</button>
+        <button data-view="trace">执行记录</button>
+      </nav>
+      <div id="connection">连接中</div>
+    </header>
+    <div class="workspace">
+      <aside class="sessions">
+        <h2>会话列表</h2>
+        <input id="filter" placeholder="搜索群或话题" aria-label="搜索会话" />
+        <div id="rooms"></div>
+        <div id="identity">
+          <label
+            >演示身份<select id="speaker">
+              <option value="owner">管理员</option>
+              <option value="guest">普通成员</option>
+            </select></label
+          >
+          <label
+            ><input type="checkbox" id="mention" checked /> 群聊中 @
+            机器人</label
+          >
+        </div>
+      </aside>
+      <main>
+        <div class="top">
+          <div>
+            <h1 id="heading">会话</h1>
+            <div id="subtitle"></div>
+          </div>
+          <select id="choose" aria-label="切换会话"></select>
+          <button id="remote" hidden>接管浏览器</button
+          ><button id="download">导出记录</button>
+        </div>
+        <div id="feed" aria-live="polite"></div>
+        <section id="compose">
+          <div id="chips"></div>
+          <form id="send">
+            <textarea
+              aria-label="消息"
+              id="text"
+              rows="2"
+              placeholder="发消息，或输入 /help 查看指令"
+            ></textarea>
+            <div>
+              <small id="hint">Enter 发送　Shift + Enter 换行</small
+              ><button class="primary">发送 ↗</button>
+            </div>
+          </form>
+        </section>
+      </main>
+      <aside id="details">
+        <h2>执行现场</h2>
+        <div id="activity"></div>
+      </aside>
+    </div>
+    <dialog id="login">
+      <form id="unlock">
+        <h2>本机控制台</h2>
+        <p>输入 CONTROL_TOKEN 或读取本机数据目录下的 control.key。</p>
+        <input
+          type="password"
+          autocomplete="off"
+          id="password"
+          aria-label="控制台口令"
+        /><button class="primary">进入</button>
+      </form>
+    </dialog>
+    <dialog id="takeover">
+      <h2>浏览器接管</h2>
+      <img id="frame" alt="当前页面" /><input
+        id="type"
+        placeholder="输入文字后按回车"
+        aria-label="远程输入"
+      /><button id="enter">发送回车</button
+      ><button id="release" class="primary">交还控制</button>
+    </dialog>
+    <output id="toast" hidden></output>
+    <script type="module" src="/index.js"></script>
+  </body>
+</html>

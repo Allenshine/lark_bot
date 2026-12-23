@@ -1,0 +1,268 @@
+import { clip } from "./store.js";
+
+const plain = (content) => ({ tag: "plain_text", content });
+const md = (content) => ({ tag: "markdown", content });
+const safe = (s) =>
+  clip(s, 320).replace(/[<>]/g, (x) => (x === "<" ? "‹" : "›"));
+const fold = (title, text) => ({
+  tag: "collapsible_panel",
+  expanded: false,
+  header: { title: plain(title) },
+  elements: [md(text)],
+});
+function button(label, ref, key, type = "default") {
+  return {
+    tag: "button",
+    text: plain(clip(label, 70)),
+    type,
+    width: "fill",
+    behaviors: [{ type: "callback", value: { ref, key } }],
+  };
+}
+function buttons(list) {
+  if (list.length === 1) return list;
+  const output = [];
+  for (let i = 0; i < list.length; i += 3) {
+    output.push({
+      tag: "column_set",
+      flex_mode: "flow",
+      columns: list.slice(i, i + 3).map((x) => ({
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        elements: [x],
+      })),
+    });
+  }
+  return output;
+}
+export function card(title, template, elements, subtitle = "") {
+  const data = {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      width_mode: "default",
+      summary: { content: clip(title, 80) },
+    },
+    header: {
+      template,
+      title: plain(clip(title, 110)),
+      ...(subtitle ? { subtitle: plain(clip(subtitle, 120)) } : {}),
+    },
+    body: { direction: "vertical", vertical_spacing: "8px", elements },
+  };
+  if (Buffer.byteLength(JSON.stringify(data)) > 28500)
+    throw Error("卡片内容超出限制");
+  return data;
+}
+export function note(title, text, color = "blue") {
+  return card(title, color, [md(clip(text, 3900))]);
+}
+const labels = {
+  running: ["💭 思考中", "blue"],
+  done: ["✅ 已完成", "green"],
+  stopped: ["⏹ 已中断", "grey"],
+  failed: ["❌ 执行出错", "red"],
+  waiting: ["等待确认", "orange"],
+  silent: ["已处理", "grey"],
+};
+const triggers = {
+  clock: "⏰ 定时唤醒",
+  cron: "🔁 周期任务",
+  watch: "👀 监控命中",
+  feed: "📡 群订阅",
+  reaction: "👍 表情回应",
+  callback: "🔘 按钮反馈",
+  event: "📡 消息命中",
+  hook: "外部事件",
+  recover: "恢复执行",
+  transfer: "跨会话通知",
+  onboard: "入群",
+  browser: "浏览器已交还",
+  retry: "重试",
+  api: "外部请求",
+};
+export function progress(run, active = []) {
+  const [label, color] = labels[run.state];
+  const elapsed = Math.max(
+    0,
+    Math.floor(((run.end || Date.now()) - run.start) / 1000),
+  );
+  const title = [
+    triggers[run.source],
+    label,
+    run.activeChildren ? "子任务 " + run.activeChildren : "",
+    active.length ? "待触发 " + active.length : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const lines = [md("**" + safe(clip(run.title, 140)) + "**")];
+  if (run.state === "running" && run.status) lines.push(md(safe(run.status)));
+  if (run.error) lines.push(md(safe(run.error)));
+  if (run.steps.length)
+    lines.push(
+      fold(
+        "执行记录 · " + run.steps.length + " 步 · " + elapsed + " 秒",
+        run.steps
+          .slice(-18)
+          .map((x) => "- " + safe(clip(x, 130)))
+          .join("\n"),
+      ),
+    );
+  if (active.length)
+    lines.push(
+      fold(
+        "后台任务",
+        active
+          .slice(0, 10)
+          .map((a) => "- " + safe(clip(a.prompt, 80)))
+          .join("\n"),
+      ),
+    );
+  if (run.state === "running")
+    lines.push(
+      ...buttons([
+        button(
+          run.activeChildren ? "全部中断" : "中止",
+          run.id,
+          "stop",
+          "danger",
+        ),
+        ...(run.activeChildren
+          ? [button("中断子任务", run.id, "children")]
+          : []),
+      ]),
+    );
+  if (["failed", "stopped"].includes(run.state))
+    lines.push(
+      button(
+        run.state === "failed" ? "重试" : "恢复",
+        run.id,
+        "resume",
+        "primary_filled",
+      ),
+    );
+  return card(
+    title,
+    color,
+    lines,
+    [
+      run.model,
+      run.effort === "auto" ? "" : run.effort,
+      elapsed + " 秒",
+      run.tokens ? run.tokens + " tokens" : "",
+    ]
+      .filter(Boolean)
+      .join("  ·  "),
+  );
+}
+export function modelPicker(session, models) {
+  const choices = models
+    .slice(0, 18)
+    .map((m, i) =>
+      button(
+        m,
+        session.id,
+        "model:" + i,
+        m === session.model ? "primary_filled" : "default",
+      ),
+    );
+  const levels = ["auto", "low", "medium", "high"].map((x) =>
+    button(
+      { auto: "自动", low: "低", medium: "中", high: "高" }[x],
+      session.id,
+      "effort:" + x,
+      x === session.effort ? "primary_filled" : "default",
+    ),
+  );
+  return card(
+    "模型与思考强度",
+    "blue",
+    [
+      md("当前模型 **" + safe(session.model) + "**"),
+      ...buttons(choices),
+      { tag: "hr" },
+      md("思考强度"),
+      ...buttons(levels),
+    ],
+    "修改从下一轮开始生效",
+  );
+}
+export function ballot(p) {
+  const done = p.state === "done";
+  const body = [md(safe(p.question))];
+  if (p.kind === "ack") {
+    body.push(
+      md(
+        p.people
+          .map(
+            (x) =>
+              (p.votes[x] ? "✅ " : "⬜ ") +
+              "<at id=" +
+              x +
+              "></at>" +
+              (p.votes[x] && p.votes[x] !== x ? "（代确认）" : ""),
+          )
+          .join("\n"),
+      ),
+    );
+    if (!done) body.push(button("我已确认", p.id, "ack", "primary_filled"));
+    if (!done && p.proxy)
+      body.push(
+        ...buttons(
+          p.people
+            .filter((x) => !p.votes[x])
+            .map((x) =>
+              button("代 " + clip(x, 18) + " 确认", p.id, "proxy:" + x),
+            ),
+        ),
+      );
+  } else {
+    if (!done)
+      body.push(
+        ...buttons(
+          p.options.map((label, i) =>
+            button(
+              label,
+              p.id,
+              "vote:" + i,
+              i === 0 ? "primary_filled" : "default",
+            ),
+          ),
+        ),
+      );
+    const items = Object.values(p.votes);
+    if (items.length)
+      body.push(
+        md(
+          p.options
+            .map(
+              (o, i) =>
+                safe(o) + "  **" + items.filter((x) => x === i).length + "**",
+            )
+            .join("　"),
+        ),
+      );
+  }
+  return card(
+    done
+      ? "已收齐确认"
+      : p.kind === "ack"
+        ? "请确认"
+        : p.kind === "rating"
+          ? "这次回答解决了你的问题吗？"
+          : "请选择",
+    done ? "green" : p.kind === "rating" ? "grey" : "blue",
+    body,
+  );
+}
+export function welcome() {
+  return card("工头已就位", "blue", [
+    md("在群里 **@我** 提问，或在话题里继续讨论。我会在原处更新进度。"),
+    fold(
+      "可以这样试",
+      "- 总结最近的讨论，列出负责人和待办\n- 15 分钟后提醒我看结果\n- 帮我比较两个方案的风险",
+    ),
+    md("发送 `/help` 查看指令，`/usage` 查看用量。"),
+  ]);
+}

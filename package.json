@@ -1,0 +1,31 @@
+{
+  "name": "feishu-foreman",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "demo": "node src/main.js --demo",
+    "doctor": "node src/main.js --doctor",
+    "test": "node --test test/*.test.js",
+    "check": "node scripts/check.js",
+    "format": "prettier --write src web test scripts package.json",
+    "worker": "node src/worker.js",
+    "test:local": "node scripts/local-model.js",
+    "ops": "node scripts/ops.js",
+    "backup": "node scripts/backup.js"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.78.0",
+    "croner": "11.2.0",
+    "playwright-core": "1.66.1",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  }
+}

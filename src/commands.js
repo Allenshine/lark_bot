@@ -1,0 +1,687 @@
+import { clip, now, address } from "./store.js";
+import { note } from "./cards.js";
+import { formatTime, wake } from "./jobs.js";
+
+const groups = [
+  [
+    "对话",
+    "/trace 最近记录 · /feedback 评价 · /clear 清空上下文 · /stop 中止 · /retry 重试 · /debug 诊断 · /summary 总结 · /name 会话名",
+  ],
+  [
+    "模型",
+    "/model 模型和思考强度 · /usage 用量 · /agentplan 个人额度 · /sponsor 群组赞助",
+  ],
+  [
+    "协作",
+    "/ack @成员 确认内容 · /poll 问题 | 选项一 | 选项二 · /ask 选择后继续 · /quiet on|off",
+  ],
+  [
+    "后台",
+    "/sleep 5m 消息 · /routine 0 9 * * 1-5 提示 · /event 关键词 | 提示 · /jobs 查看 · /cancel 编号",
+  ],
+  [
+    "资料",
+    "/remember 标题 | 内容 · /search 关键词 · /wiki · /files · /skill · /history",
+  ],
+  [
+    "管理",
+    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /subscribe · /hook · /watch · /doc · /review · /browser · /db",
+  ],
+];
+const usage = {
+  "/admin": "/admin list | add 用户ID | remove 用户ID",
+  "/routine": "/routine [fresh] 分 时 日 月 星期 提示词",
+  "/doc": "/doc read|import|watch 文档ID，或 /doc publish 笔记编号",
+  "/watch": "/watch 30s | 查询命令 | 变更后要做的事",
+  "/review": "/review [watch] owner/repo#编号",
+  "/subscribe": "/subscribe 来源群ID | 关键词 | 提示词",
+  "/hook": "/hook 通道名 | 提示词",
+  "/db": "/db list | get 键 | put 键 内容 | delete 键",
+};
+function requireText(text, hint) {
+  if (!text?.trim()) throw Error(hint || "缺少参数");
+  return text;
+}
+function members(text, m) {
+  const found = text.match(/\bou_[a-zA-Z0-9_]+\b/g) || [];
+  return [...new Set([...m.people, ...found])].slice(0, 16);
+}
+function summary(lines) {
+  const count = (field) => lines.reduce((a, b) => a + b[field], 0);
+  return (
+    "**" +
+    (count("input") + count("output")).toLocaleString() +
+    " tokens**\n输入 " +
+    count("input") +
+    " · 输出 " +
+    count("output") +
+    " · 缓存 " +
+    count("cached") +
+    "\n" +
+    lines
+      .slice(0, 10)
+      .map((x) => [x.day, x.model, x.input + x.output].join("  "))
+      .join("\n")
+  );
+}
+function split(s) {
+  return s.split("|").map((v) => v.trim());
+}
+export async function command(e, m, s) {
+  const { config, db, delivery: d, jobs, library } = e;
+  const { sid, chat, speaker } = m;
+  const [head, ...words] = m.text.split(/\s+/);
+  const cmd = head.toLowerCase();
+  const arg = m.text.slice(head.length).trim();
+  const [a, b, ...rest] = words;
+  const [left, right, last] = split(arg);
+  const isAdmin = e.admin(speaker);
+  function admin() {
+    if (!isAdmin) throw Error("需要管理员权限");
+  }
+  function personal() {
+    admin();
+    if (!m.dm) throw Error("此操作限管理员私聊");
+  }
+  const reply = async (text) => {
+    await d.text(m, text, m.key);
+    return true;
+  };
+  const show = async (title, text) => {
+    await d.send(m, "interactive", note(title, text), m.key);
+    return true;
+  };
+  const job = async (j) =>
+    reply(
+      "已安排 **" +
+        j.prompt +
+        "**\n编号 `" +
+        j.id +
+        "`" +
+        (j.due ? "\n下次执行 " + formatTime(j.due, config.TIME_ZONE) : ""),
+    );
+  const save = (change) => e.update(sid, change);
+  const hint = usage[cmd];
+  switch (cmd) {
+    case "/start":
+    case "/help":
+      return show(
+        "使用指南",
+        groups
+          .map(([title, text]) => "**" + title + "**\n" + text)
+          .join("\n\n"),
+      );
+    case "/clear": {
+      if (e.pending.has(sid)) throw Error("请先中止当前任务");
+      db.delete("history", sid);
+      db.delete("summary", sid);
+      db.delete("lastRun", sid);
+      db.log(sid, "cleared", { speaker });
+      return reply("已清空当前会话上下文。定时任务、附件和知识保留。");
+    }
+    case "/stop": {
+      const slot = e.runtime.running.get(sid);
+      if (slot && slot.run.speaker !== speaker) admin();
+      return reply(
+        e.runtime.interrupt(sid) ? "已请求中止" : "当前没有运行中的任务",
+      );
+    }
+    case "/retry": {
+      const r = db.get("run", db.get("lastRun", sid, ""));
+      if (!r || !["failed", "stopped"].includes(r.state))
+        return reply("没有可以恢复的任务");
+      if (r.speaker !== speaker) admin();
+      return reply(e.retry(r) ? "已安排重试" : "该轮已经重试过");
+    }
+    case "/debug": {
+      const r = db.get("run", db.get("lastRun", sid, ""));
+      return show(
+        "会话诊断",
+        [
+          "会话 `" + sid + "`",
+          "当前身份 `" + speaker + "`",
+          "模型 " + (s.model || e.defaultModel()),
+          "最近一轮 " + (r ? r.id + " · " + r.state : "无"),
+          "后台任务 " + jobs.active(sid).length,
+          "服务 " + (config.demo ? "本地演示" : "飞书长连接"),
+        ].join("\n"),
+      );
+    }
+    case "/gateway": {
+      admin();
+      if (a) e.models.assign(chat, a);
+      const route = db.get("route", chat, "main");
+      return show(
+        "群模型路由",
+        "当前配置 " +
+          route +
+          "\n" +
+          e.models
+            .status()
+            .map((n) => n.name + " · " + n.models.join("、"))
+            .join("\n") +
+          "\n使用 /gateway main 返回主节点",
+      );
+    }
+    case "/ops": {
+      admin();
+      const counts = db.rows(
+        "select state,count(*) n from queue group by state",
+      );
+      return show(
+        "运行状态",
+        "运行中 " +
+          e.pending.size +
+          " / " +
+          config.WORKERS +
+          "\n后台任务 " +
+          jobs.active().length +
+          "\n" +
+          counts.map((r) => r.state + " " + r.n).join("\n") +
+          "\n待人工检查 " +
+          db.list("dead").length,
+      );
+    }
+    case "/name":
+      save({ alias: clip(requireText(arg, "/name 会话名称"), 56) });
+      return reply("会话名称已更新");
+    case "/keep":
+      admin();
+      if (!s.speaker) throw Error("没有可沿用的发言人");
+      e.enqueue(
+        wake(
+          { ...s, speaker: s.speaker },
+          "operator",
+          requireText(arg, "/keep 提示词"),
+          m.key,
+        ),
+      );
+      return true;
+    case "/model": {
+      if (!arg) {
+        await e.ask(m, {
+          kind: "model",
+          model: s.model || e.defaultModel(),
+          effort: s.effort,
+        });
+        return true;
+      }
+      admin();
+      if (arg === "default") return reply("默认模型 " + e.defaultModel());
+      const value = a === "default" ? arg.slice(7).trim() : arg;
+      if (!config.MODELS.includes(value))
+        throw Error("可用模型为 " + config.MODELS.join("、"));
+      if (a === "default") db.put("default", "model", value);
+      else save({ model: value });
+      return reply("已选择 " + value + "，下轮生效");
+    }
+    case "/usage":
+      return show("我的用量", summary(db.totals({ speaker })));
+    case "/sponsor": {
+      if (a === "on") {
+        if (!config.personal.has(speaker) || db.get("unbound", speaker))
+          throw Error("请先通过 /agentplan bind 检查个人密钥");
+        if (s.sponsor && s.sponsor !== speaker)
+          throw Error("请先由原赞助人解除赞助");
+        save({ sponsor: speaker });
+        return reply("当前会话后续请求将使用你的额度");
+      }
+      if (a === "off") {
+        if (s.sponsor !== speaker) admin();
+        save({ sponsor: null });
+        return reply("已解除赞助");
+      }
+      return reply(
+        s.sponsor ? "当前由 " + s.sponsor + " 赞助" : "当前没有赞助人",
+      );
+    }
+    case "/agentplan": {
+      const bound = config.personal.has(speaker);
+      if (a === "bind" || a === "on") {
+        if (!bound)
+          throw Error(
+            "请在本地环境变量 PERSONAL_KEYS 中配置个人密钥引用并重启，切勿在聊天中粘贴密钥。",
+          );
+        db.delete("unbound", speaker);
+        if (a === "on") save({ personal: true });
+        return reply(a === "on" ? "会话启用个人额度" : "个人密钥可用");
+      }
+      if (a === "off") {
+        save({ personal: false });
+        return reply("已切回团队额度");
+      }
+      if (a === "logout") {
+        db.put("unbound", speaker, true);
+        for (const session of db.list("session", null, -1))
+          if (session.sponsor === speaker)
+            e.update(session.sid, { sponsor: null });
+        return reply("已解除个人绑定和赞助。删除凭据需在宿主机移除环境配置。");
+      }
+      if (a === "enforce") {
+        admin();
+        if (["on", "off"].includes(b)) db.put("enforce", "all", b === "on");
+        return reply(
+          "强制个人额度 " + (db.get("enforce", "all") ? "开启" : "关闭"),
+        );
+      }
+      if (a === "announce") {
+        admin();
+        return show(
+          "个人额度设置",
+          "请使用 /agentplan bind 检查绑定，再发送 /agentplan on 启用个人额度。请勿在群里发送密钥。",
+        );
+      }
+      return show(
+        "额度模式",
+        "会话使用" +
+          (s.personal ? "个人" : "团队") +
+          "额度\n个人密钥" +
+          (bound && !db.get("unbound", speaker) ? "已配置" : "未绑定") +
+          "\n/agentplan on · off · bind · logout\n/sponsor on · off",
+      );
+    }
+    case "/admin": {
+      admin();
+      if (!a || a === "list") return reply(db.list("admin").join("\n"));
+      const who = m.people[0] || b;
+      if (!who || !["add", "remove"].includes(a)) throw Error(hint);
+      if (a === "add") db.put("admin", who, who);
+      else {
+        if (config.ADMIN_IDS.includes(who) || db.list("admin").length <= 1)
+          throw Error("不能移除初始管理员或最后一名管理员");
+        db.delete("admin", who);
+      }
+      db.log(sid, "access.change", { speaker, a, who });
+      return reply("管理员设置已更新");
+    }
+    case "/quiet":
+      admin();
+      if (["on", "off"].includes(a)) db.put("quiet", chat, a === "on");
+      return reply("群静默模式 " + (db.get("quiet", chat) ? "开启" : "关闭"));
+    case "/onboard":
+      admin();
+      if (arg === "off") db.delete("onboard", "global");
+      else
+        db.put(
+          "onboard",
+          "global",
+          requireText(arg, "/onboard 新入群时执行的任务"),
+        );
+      return reply("入群动作已更新");
+    case "/ack": {
+      const people = members(left, m);
+      const proxy = right
+        ? right.match(/ou_[a-zA-Z0-9_]+/)?.[0] || m.people.at(-1)
+        : null;
+      if (proxy && people.includes(proxy))
+        people.splice(people.indexOf(proxy), 1);
+      await e.ask(m, {
+        kind: "ack",
+        question: requireText(left, "/ack @成员 确认事项"),
+        people: people.length ? people : [speaker],
+        proxy,
+      });
+      return true;
+    }
+    case "/poll":
+    case "/ask": {
+      const [question, ...options] = split(arg);
+      if (
+        !question ||
+        options.length < 2 ||
+        options.length > 8 ||
+        options.some((x) => !x || x.length > 60)
+      )
+        throw Error(cmd + " 问题 | 选项一 | 选项二");
+      const mode =
+        /^\[(once|latest|per-user)\]/.exec(question)?.[1] || "latest";
+      await e.ask(m, {
+        kind: cmd === "/poll" ? "poll" : "choice",
+        question: question.replace(/^\[.*?\]/, ""),
+        mode,
+        options,
+      });
+      return true;
+    }
+    case "/jobs":
+      return reply(
+        jobs
+          .active(sid)
+          .map(
+            (j) =>
+              "`" +
+              j.id +
+              "` " +
+              j.kind +
+              " · " +
+              j.prompt +
+              (j.due ? "\n" + formatTime(j.due, config.TIME_ZONE) : ""),
+          )
+          .join("\n\n") || "没有后台任务",
+      );
+    case "/cancel":
+      jobs.cancel(sid, requireText(a, "/cancel 编号"), speaker, isAdmin);
+      return reply("已取消 " + a);
+    case "/sleep":
+    case "/remind":
+      return job(
+        jobs.create(
+          m,
+          "clock",
+          words.slice(1).join(" "),
+          a?.includes("T") ? { at: a } : { delay: a },
+        ),
+      );
+    case "/routine": {
+      const fresh = a === "fresh";
+      const args = fresh ? words.slice(1) : words;
+      if (args.length < 6) throw Error(hint);
+      return job(
+        jobs.create(m, "cron", args.slice(5).join(" "), {
+          cron: args.slice(0, 5).join(" "),
+          fresh,
+        }),
+      );
+    }
+    case "/event":
+      return job(jobs.create(m, "event", right, { match: requireText(left) }));
+    case "/subscribe": {
+      admin();
+      const source = db.get("session", left);
+      if (
+        !source ||
+        source.root ||
+        source.dm ||
+        !last ||
+        !e.allowed(speaker, left)
+      )
+        throw Error(hint);
+      return job(jobs.create(m, "feed", last, { source: left, match: right }));
+    }
+    case "/hook":
+      admin();
+      return job(
+        jobs.create(m, "hook", requireText(right, hint), { match: left }),
+      );
+    case "/watch": {
+      personal();
+      if (!right || !last) throw Error(hint);
+      const sample = await jobs.sample("watch", right, sid);
+      return job(
+        jobs.create(m, "watch", last, {
+          every: left,
+          check: right,
+          last: sample,
+        }),
+      );
+    }
+    case "/history":
+      return reply(
+        db
+          .list("incoming", sid, 15)
+          .reverse()
+          .map((row) => row.speaker + " · " + clip(row.text, 200))
+          .join("\n") || "没有历史消息",
+      );
+    case "/summary":
+      if (arg === "group") {
+        admin();
+        if (m.root || m.dm) throw Error("请在群主流执行群消息总结");
+        const last = await e.port.recent(chat, 40);
+        m.material = last
+          .filter((row) => row.mid !== m.mid)
+          .map((row) => ({
+            at: row.time,
+            author: row.speaker,
+            text: clip(row.text, 700),
+          }));
+      }
+      m.text = "请总结当前会话的决定、争议和待办。" + arg;
+      return false;
+    case "/trace": {
+      admin();
+      const run = a || db.get("lastRun", sid);
+      if (!run) return reply("暂无执行记录");
+      const rows = db.trace({ sid, run, limit: 30 });
+      return reply(
+        rows
+          .map(
+            (x) =>
+              formatTime(x.at, config.TIME_ZONE) +
+              " · " +
+              x.event +
+              " · " +
+              clip(
+                x.payload.text ||
+                  x.payload.reason ||
+                  x.payload.name ||
+                  x.payload.state,
+                100,
+              ),
+          )
+          .join("\n") || "没有匹配记录",
+      );
+    }
+    case "/feedback": {
+      const panels = db
+        .list("panel", sid, 200)
+        .filter((x) => x.kind === "rating");
+      const votes = panels.flatMap((x) => Object.values(x.votes));
+      return show(
+        "近期评价",
+        "共 " +
+          panels.length +
+          " 次邀请，收到 " +
+          votes.length +
+          " 条反馈\n" +
+          ["已解决", "部分解决", "未解决"]
+            .map((v, i) => v + " " + votes.filter((n) => n === i).length)
+            .join("\n"),
+      );
+    }
+    case "/remember":
+    case "/skill": {
+      if (cmd === "/skill") admin();
+      if (cmd === "/skill" && !arg)
+        return reply(
+          library
+            .list(sid)
+            .filter((p) => p.kind === "skill")
+            .map((p) => p.name)
+            .join("\n") || "还没有保存操作手册",
+        );
+      const p = library.save(
+        sid,
+        speaker,
+        left,
+        right,
+        cmd === "/skill" ? "skill" : "note",
+      );
+      return reply("已保存 " + p.name + " · " + p.key + " v" + p.version);
+    }
+    case "/wiki":
+      if (!arg)
+        return reply(
+          library
+            .list(sid)
+            .map((p) => p.key + " · " + p.name + " v" + p.version)
+            .join("\n") || "暂无知识条目",
+        );
+      if (a === "remove") {
+        admin();
+        library.remove(sid, b);
+        return reply("已移除");
+      }
+      if (a === "restore") {
+        admin();
+        return reply(
+          "已恢复 " + library.restore(sid, b, Number(rest[0]), speaker).name,
+        );
+      }
+      return reply(library.read(sid, a, b).text);
+    case "/search":
+      return reply(
+        library
+          .search(sid, requireText(arg))
+          .map((p) => "**" + p.title + "**\n" + p.excerpt)
+          .join("\n\n") || "没有匹配条目",
+      );
+    case "/files":
+      return reply((await e.tools.list(sid)).join("\n") || "工作目录为空");
+    case "/export": {
+      admin();
+      const bytes = await e.tools.read(sid, arg);
+      const image = /\.(png|jpg|jpeg|gif|webp)$/i.test(arg);
+      const content = await e.port.upload(arg, bytes, image);
+      await d.send(m, image ? "image" : "file", content, m.key);
+      return true;
+    }
+    case "/doc": {
+      personal();
+      if (!b) throw Error(hint);
+      if (a === "refresh") {
+        const page = library.read(sid, b);
+        if (page.sid !== sid || !page.origin) throw Error("该笔记没有外部来源");
+        const text = await e.port.document(page.origin);
+        const result = library.save(
+          sid,
+          speaker,
+          page.name,
+          text,
+          "doc",
+          page.origin,
+        );
+        return reply("已从飞书同步 " + result.name + " v" + result.version);
+      }
+      if (a === "publish") {
+        const page = library.read(sid, b);
+        if (
+          page.text.split("\n").length > 50 ||
+          page.text.split("\n").some((x) => x.length > 1500)
+        )
+          throw Error("文档超过单次发布限制，请拆分后发布");
+        return reply(await e.port.publish(page.name, page.text));
+      }
+      const token = b.match(/\/docx\/([a-zA-Z0-9]+)/)?.[1] || b;
+      if (!/^[a-zA-Z0-9]+$/.test(token)) throw Error(hint);
+      if (a === "watch")
+        return job(
+          jobs.create(m, "doc", rest.join(" ") || "文档内容有更新 " + token, {
+            check: token,
+            last: await jobs.sample("doc", token, sid),
+          }),
+        );
+      const doc = await e.port.document(token);
+      if (a === "read") return reply(clip(doc, 16000));
+      if (a === "import")
+        return reply(
+          "已导入 " +
+            library.save(
+              sid,
+              speaker,
+              rest.join(" ") || token,
+              doc,
+              "doc",
+              token,
+            ).key,
+        );
+      throw Error(hint);
+    }
+    case "/review": {
+      personal();
+      if (a === "watch")
+        return job(
+          jobs.create(m, "review", "检查 PR 变化 " + b, {
+            check: b,
+            last: await jobs.sample("review", b, sid),
+          }),
+        );
+      if (!arg) throw Error(hint);
+      m.text =
+        "请审阅 " +
+        arg +
+        " 的改动，按严重性指出问题并引用文件和代码位置。请使用 review 工具。";
+      return false;
+    }
+    case "/db": {
+      admin();
+      const table = "data:" + sid;
+      if (a === "list")
+        return reply(
+          db
+            .list(table)
+            .map((r) => r.key)
+            .join("\n") || "空表",
+        );
+      if (!b) throw Error(hint);
+      if (a === "get") return reply(db.get(table, b)?.value || "未找到");
+      if (a === "delete") {
+        db.delete(table, b);
+        return reply("已删除");
+      }
+      if (a === "put") {
+        db.put(table, b, {
+          key: b,
+          value: requireText(rest.join(" ")),
+          speaker,
+          updated: now(),
+        });
+        return reply("已保存");
+      }
+      throw Error(hint);
+    }
+    case "/browser": {
+      personal();
+      save({ speaker });
+      const result = await e.rooms.use(
+        sid,
+        a || "read",
+        words.slice(1).join(" "),
+      );
+      return reply(
+        typeof result === "string"
+          ? result
+          : clip(result.title + "\n" + result.text, 2500),
+      );
+    }
+    case "/chat":
+    case "/fork": {
+      admin();
+      const people = [...new Set([speaker, ...members(arg, m)])];
+      const group = await e.port.chat(
+        clip(requireText(arg, cmd + " 新群名称"), 55),
+        people,
+        a === "topic",
+      );
+      const dest = address(group.chat_id);
+      e.session(dest);
+      db.put("route", dest.chat, db.get("route", chat, "main"));
+      e.update(dest.sid, { model: s.model, effort: s.effort, alias: arg });
+      if (cmd === "/fork") {
+        db.put("history", dest.sid, db.get("history", sid, []));
+        db.put("summary", dest.sid, db.get("summary", sid, ""));
+      }
+      return reply(
+        "已创建 " +
+          group.chat_id +
+          (cmd === "/fork" ? "，并带入文字上下文" : ""),
+      );
+    }
+    case "/send": {
+      admin();
+      const dest = db.get("session", a || "");
+      if (!dest || dest.dm || !e.allowed(speaker, dest.chat))
+        throw Error("请选择已接入的群会话");
+      const body = requireText(words.slice(1).join(" "), "/send 目标会话 消息");
+      await d.text(dest, body, m.key + "relay", {
+        ...s,
+        speaker,
+        reply: true,
+        reaction: true,
+      });
+      return reply("已发送，回复和表情将回到当前会话");
+    }
+    default:
+      return false;
+  }
+}

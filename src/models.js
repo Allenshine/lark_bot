@@ -1,0 +1,222 @@
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { clip, clean, uid } from "./store.js";
+import { processOutput } from "./tools.js";
+
+export function isCodex(name) {
+  return name === "codex" || name.startsWith("codex:");
+}
+export function chatEndpoint(base) {
+  return base.replace(/\/+$/, "") + "/chat/completions";
+}
+
+function decodeCall(call) {
+  let args;
+  try {
+    args = JSON.parse(call.function.arguments || "{}");
+  } catch {
+    args = {};
+  }
+  return { id: call.id || uid(), name: call.function.name, args };
+}
+export class Models {
+  constructor(config) {
+    this.config = config;
+  }
+  async respond(ctx) {
+    if (this.config.demo && !this.config.local) return demo(ctx);
+    if (isCodex(ctx.run.model)) return this.codex(ctx);
+    return this.chat(ctx);
+  }
+  async chat({ run, messages, functions, signal, step, files }) {
+    const secret =
+      run.payer === "team"
+        ? this.config.AI_KEY
+        : this.config.personal.get(run.payer);
+    if (!secret) throw Error("该额度没有绑定可用的模型密钥");
+    const request = { model: run.model, messages: [...messages] };
+    if (functions.length)
+      request.tools = functions.map((f) => ({ type: "function", function: f }));
+    if (run.effort !== "auto") request.reasoning_effort = run.effort;
+    if (files?.some((f) => f.mime)) {
+      const index = messages.findLastIndex((x) => x.role === "user");
+      const content = [{ type: "text", text: messages[index].content }];
+      for (const f of files.filter((f) => f.mime).slice(0, 3)) {
+        const data = await readFile(f.file);
+        content.push({
+          type: "image_url",
+          image_url: {
+            url: "data:" + f.mime + ";base64," + data.toString("base64"),
+          },
+        });
+      }
+      request.messages[index] = { role: "user", content };
+    }
+    const payload = JSON.stringify(request);
+    for (let round = 0; round < 3; round++) {
+      signal.throwIfAborted();
+      const res = await fetch(chatEndpoint(this.config.AI_BASE_URL), {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + secret,
+        },
+        body: payload,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+      });
+      if ([408, 429, 500, 502, 503, 504].includes(res.status) && round < 2) {
+        await res.body?.cancel();
+        const backoff = Math.min(
+          15,
+          Number(res.headers.get("retry-after")) || 2 ** round,
+        );
+        step("模型繁忙，" + backoff + " 秒后重试");
+        await sleep(backoff * 1000, null, { signal });
+        continue;
+      }
+      if (!res.ok)
+        throw Error(
+          "模型接口返回 HTTP " + res.status + "，请检查密钥、模型和工具支持",
+        );
+      const result = await res.json();
+      const message = result.choices?.[0]?.message;
+      if (!message) throw Error("模型未返回消息");
+      const usage = result.usage || {};
+      return {
+        text: message.content || message.refusal || "",
+        calls: (message.tool_calls || []).map(decodeCall),
+        usage: {
+          input: usage.prompt_tokens,
+          output: usage.completion_tokens,
+          cached: usage.prompt_tokens_details?.cached_tokens,
+        },
+      };
+    }
+  }
+  async codex({ run, messages, functions, signal, step, cwd, files }) {
+    if (
+      !this.config.TRUSTED_CODEX ||
+      !run.dm ||
+      !this.config.ADMIN_IDS.includes(run.speaker)
+    )
+      throw Error("本机 Codex 仅在已配置管理员的私人会话中可用");
+    const args = [
+      "exec",
+      "--json",
+      "--ephemeral",
+      "--ignore-user-config",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "-c",
+      "project_doc_max_bytes=0",
+      "-c",
+      'shell_environment_policy.inherit="none"',
+    ];
+    if (run.model.startsWith("codex:"))
+      args.push("--model", run.model.slice(6));
+    if (run.effort !== "auto")
+      args.push("-c", 'model_reasoning_effort="' + run.effort + '"');
+    for (const file of files || [])
+      if (file.mime) args.push("--image", file.file);
+    args.push("-");
+    const instruction =
+      '你是对话推理后端。禁止自行运行命令、读取宿主文件、使用 MCP 或其他本机工具。对话由 JSON messages 给出。只输出最终正文。如需调用提供的函数，整条回答只输出 JSON {"call":"函数名","args":{}}，等待下一轮结果。';
+    const stdin = instruction + "\n" + JSON.stringify({ messages, functions });
+    let text = "",
+      usage = {},
+      failure = "";
+    const env = Object.fromEntries(
+      ["PATH", "HOME", "LANG", "TMPDIR", "CODEX_HOME"]
+        .filter((k) => process.env[k])
+        .map((k) => [k, process.env[k]]),
+    );
+    try {
+      await processOutput("codex", args, {
+        env,
+        cwd,
+        signal,
+        stdin,
+        onLine: (line) => {
+          let row;
+          try {
+            row = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (row.type === "turn.started") step("正在分析请求");
+          if (
+            row.type === "item.completed" &&
+            row.item?.type === "agent_message"
+          )
+            text = row.item.text;
+          if (row.type === "turn.completed")
+            usage = {
+              input: row.usage.input_tokens,
+              output: row.usage.output_tokens,
+              cached: row.usage.cached_input_tokens,
+            };
+          if (row.type === "turn.failed") failure = clean(row.error?.message);
+        },
+      });
+    } catch (e) {
+      throw Error(failure || "Codex 未能完成请求，请检查本机 CLI 登录和连接", {
+        cause: e,
+      });
+    }
+    let out;
+    try {
+      out = JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, ""));
+    } catch {}
+    if (out?.call)
+      return {
+        text: "",
+        calls: [{ name: out.call, args: out.args, id: uid() }],
+        usage,
+      };
+    if (!text.trim()) throw Error("Codex 没有输出");
+    return { text, calls: [], usage };
+  }
+}
+async function demo({ run, messages, signal, step }) {
+  step("读取会话和任务记录");
+  await sleep(450, null, { signal });
+  const last = messages.at(-1);
+  const answer = (text) => ({
+    text,
+    calls: [],
+    usage: { input: 0, output: 0 },
+  });
+  const call = (name, args) => ({
+    text: "",
+    calls: [{ name, args, id: uid() }],
+    usage: {},
+  });
+  if (last.role === "tool" && last.content.startsWith("{")) {
+    const info = JSON.parse(last.content);
+    if (info.task)
+      return answer("已安排在 " + info.time + " 提醒你" + info.task + "。");
+  }
+  if (run.source === "callback") return answer("已收到反馈，当前事项已更新。");
+  if (last.role === "tool")
+    return answer("已处理。\n" + clip(last.content, 600));
+  if (run.source === "reaction") return answer("[silent]");
+  if (run.source === "clock") return answer("⏰ " + run.title);
+  if (/慢任务/.test(run.title)) await sleep(8500, null, { signal });
+  if (/模拟失败/.test(run.title) && run.source !== "retry")
+    throw Error("本地模拟了模型超时，点击重试可恢复");
+  let match = /(\d+)(秒|分钟|小时)后提醒我(.+)/.exec(run.title);
+  if (match)
+    return call("reminder", { delay: match[1] + match[2], prompt: match[3] });
+  if (run.title.includes("总结")) return call("history", {});
+  if (run.title.includes("搜索知识"))
+    return call("search", { query: run.title.split("搜索知识").pop().trim() });
+  step("组织回复");
+  await sleep(550, null, { signal });
+  return answer(
+    "已收到「" +
+      clip(run.title, 180) +
+      "」。\n\n这是**本地演示**，未连接语言模型。可以尝试「5秒后提醒我喝水」、`/model` 或「慢任务」。",
+  );
+}

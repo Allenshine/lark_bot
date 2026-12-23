@@ -1,0 +1,83 @@
+import { uid, clip } from "./store.js";
+export class Playground {
+  bot = "assistant";
+  constructor(db) {
+    this.db = db;
+  }
+  async members(chat) {
+    return {
+      count: chat === "solo" ? 1 : 3,
+      verified: true,
+      topic: chat === "topic",
+      people: ["owner", "guest"],
+    };
+  }
+  async send(target, type, body) {
+    const mid = "om_" + uid();
+    this.db.put("demo", mid, {
+      mid,
+      sid: target.sid,
+      chat: target.chat,
+      root: target.root,
+      type,
+      body,
+      at: Date.now(),
+      speaker: "assistant",
+    });
+    return mid;
+  }
+  async patch(key, body) {
+    const value = this.db.get("demo", key);
+    if (!value) throw Error("找不到这张卡片");
+    this.db.put("demo", key, { ...value, body });
+  }
+  async recall(key) {
+    this.db.delete("demo", key);
+  }
+  async react(key, emoji) {
+    const value = this.db.get("demo", key);
+    if (value) this.db.put("demo", key, { ...value, emoji });
+    return emoji;
+  }
+  async unreact(key) {
+    return this.react(key, "");
+  }
+  async quote(key) {
+    const row = this.db.get("demo", key);
+    return row
+      ? [
+          {
+            sender: row.speaker,
+            text: clip(
+              row.body?.zh_cn?.content?.[0]?.[0]?.text || row.body?.text,
+            ),
+            files: [],
+          },
+        ]
+      : [];
+  }
+  async recent(chat) {
+    return this.db
+      .list("incoming")
+      .filter((x) => x.chat === chat)
+      .slice(0, 20)
+      .reverse();
+  }
+  async upload(name, bytes, image) {
+    const key = uid();
+    this.db.put("sampleFile", key, { name, size: bytes.length });
+    return image ? { image_key: key } : { file_key: key };
+  }
+  async chat(name) {
+    return { chat_id: "local_" + uid().slice(0, 8), name };
+  }
+  async document(key) {
+    return this.db.get("sampleDoc", key, "本地示例文档");
+  }
+  async publish(title, text) {
+    const key = uid();
+    this.db.put("sampleDoc", key, text);
+    return "demo-doc/" + key;
+  }
+  close() {}
+}

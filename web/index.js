@@ -1,0 +1,567 @@
+const $ = (q) => document.querySelector(q);
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+const button = (label, fn, cls = "") => {
+  const b = el("button", label, cls);
+  b.type = "button";
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await fn();
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  return b;
+};
+const stamp = (at) =>
+  new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+const date = (at) => new Date(at).toLocaleString("zh-CN", { hour12: false });
+const titles = {
+  jobs: "后台任务",
+  wiki: "知识库",
+  trace: "执行记录",
+  usage: "模型用量",
+};
+const states = {
+  running: "运行中",
+  done: "完成",
+  waiting: "等待确认",
+  silent: "静默结束",
+  failed: "失败",
+  stopped: "已中止",
+};
+const badges = {
+  DONE: "✅",
+  WHAT: "❓",
+  THINKING: "💭",
+  SILENT: "🔕",
+  Get: "👌",
+};
+const localRooms = [
+  { sid: "studio", alias: "项目讨论组" },
+  { sid: "studio/plan", alias: "话题 · 本周计划" },
+  { sid: "private", alias: "与工头私聊" },
+];
+let state = null,
+  sid = "",
+  view = "chat",
+  snapshot = "",
+  working = false,
+  alertTimer,
+  auth = sessionStorage.getItem("control") || "";
+function notify(text) {
+  $("#toast").textContent = text;
+  $("#toast").hidden = false;
+  clearTimeout(alertTimer);
+  alertTimer = setTimeout(() => ($("#toast").hidden = true), 3200);
+}
+async function api(path, data) {
+  const response = await fetch(path, {
+    method: data ? "POST" : "GET",
+    headers: {
+      Authorization: auth ? "Bearer " + auth : "",
+      "X-Foreman": "demo",
+      "Content-Type": "application/json",
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  const out = await response.json();
+  if (response.status === 401 && !$("#login").open) $("#login").showModal();
+  if (!response.ok) throw Error(out.error);
+  return out;
+}
+function choose(next) {
+  sid = next;
+  snapshot = "";
+  refresh();
+}
+function switchTo(next) {
+  view = next;
+  snapshot = "";
+  refresh();
+}
+function target() {
+  const [chat, root] = sid.split("/");
+  return {
+    chat,
+    root,
+    speaker: $("#speaker").value,
+    mention: $("#mention").checked,
+  };
+}
+async function send(text) {
+  if (!text.trim()) return;
+  const response = await api("/api/demo", { ...target(), text });
+  if (response.status === "ignore") notify("未触发，请在多人群里 @ 机器人");
+  else $("#text").value = "";
+  await refresh();
+}
+function rich(text) {
+  const p = el("p");
+  for (const s of String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+    if (s.startsWith("**") && s.endsWith("**"))
+      p.append(el("b", s.slice(2, -2)));
+    else if (s.startsWith("`") && s.endsWith("`"))
+      p.append(el("code", s.slice(1, -1)));
+    else
+      p.append(
+        document.createTextNode(s.replace(/<at id=([^>]+)><\/at>/g, "@$1")),
+      );
+  }
+  return p;
+}
+function component(x, mid) {
+  if (x.tag === "markdown") return rich(x.content);
+  if (x.tag === "hr") return el("hr");
+  if (x.tag === "button")
+    return button(
+      x.text.content,
+      async () => {
+        const out = await api("/api/demo", {
+          ...target(),
+          type: "button",
+          mid,
+          value: x.behaviors[0].value,
+        });
+        if (!out.ok) notify("操作无效，请检查权限或卡片状态");
+        await refresh();
+      },
+      x.type === "primary_filled" ? "primary" : x.type,
+    );
+  if (x.tag === "collapsible_panel") {
+    const fold = el("details");
+    fold.dataset.fold = mid + x.header.title.content;
+    fold.append(
+      el("summary", x.header.title.content),
+      ...x.elements.map((c) => component(c, mid)),
+    );
+    return fold;
+  }
+  const row = el("div", null, "row");
+  for (const col of x.columns || [])
+    row.append(...col.elements.map((c) => component(c, mid)));
+  return row;
+}
+function message(m) {
+  const mine = m.speaker !== "assistant";
+  const node = el("div", null, "message" + (mine ? " mine" : ""));
+  const who = mine ? (m.speaker === "owner" ? "管理员" : "普通成员") : "工头";
+  node.append(
+    el("div", who + "　" + stamp(m.at) + " " + (badges[m.emoji] || ""), "who"),
+  );
+  if (m.type === "interactive") {
+    const card = el("div", null, "card " + m.body.header.template);
+    const header = el("h3", m.body.header.title.content);
+    if (m.body.header.subtitle)
+      header.append(el("small", m.body.header.subtitle.content));
+    const box = el("div", null, "card-body");
+    box.append(...m.body.body.elements.map((x) => component(x, m.mid)));
+    card.append(header, box);
+    node.append(card);
+  } else {
+    const bubble = rich(
+      m.body.text || m.body.zh_cn?.content?.[0]?.[0]?.text?.trim() || "附件",
+    );
+    bubble.className = "bubble";
+    node.append(bubble);
+    if (!mine) {
+      const emoji = button("👍", async () => {
+        await api("/api/demo", {
+          ...target(),
+          type: "emoji",
+          mid: m.mid,
+          emoji: "THUMBSUP",
+        });
+        notify("已添加表情，10 秒内的表情会合并处理");
+      });
+      emoji.title = "添加表情";
+      node.append(" ", emoji);
+    }
+  }
+  return node;
+}
+function blank(title, text, options = []) {
+  const node = el("div", null, "blank");
+  node.append(
+    el("h2", title),
+    el("p", text),
+    ...options.map((x) => button(x, () => send(x))),
+  );
+  return node;
+}
+function record(title, tag, text) {
+  const node = el("article", null, "record");
+  node.append(el("small", tag), el("strong", title));
+  if (text) node.append(el("p", text, "detail"));
+  return node;
+}
+function metrics(items) {
+  const node = el("div", null, "metrics");
+  for (const [key, val] of Object.entries(items)) {
+    const c = el("div");
+    c.append(el("strong", Number(val).toLocaleString()), el("small", key));
+    node.append(c);
+  }
+  return node;
+}
+function operation(label, route, data) {
+  return button(label, async () => {
+    if (!confirm("确认" + label + "？")) return;
+    const response = await api("/api/" + route, { sid, ...data });
+    if (response.ok === false) notify("状态已变化，请刷新查看");
+    await refresh();
+  });
+}
+function feed() {
+  if (view === "chat") {
+    if (!state.demo)
+      return state.runs.length
+        ? state.runs.map((r) =>
+            record(
+              r.title,
+              date(r.start) + " · " + states[r.state],
+              r.answer || r.error || r.status,
+            ),
+          )
+        : [
+            blank(
+              "等待飞书消息",
+              "向已接入的机器人发送消息后，这里会显示本轮任务和回答。",
+            ),
+          ];
+    return state.chat.length
+      ? state.chat.map(message)
+      : state.local
+        ? [
+            blank("向本机模型提问", "消息在本机处理，飞书收发由模拟器演示。", [
+              "请用两句话介绍你自己。",
+              "/model",
+              "/help",
+            ]),
+          ]
+        : [
+            blank(
+              "在这里试用工头",
+              "消息只保存在这台电脑。下方示例可以体验卡片和任务，演示模式使用固定回复。",
+              [
+                "5秒后提醒我喝水",
+                "/ask 先看哪一项？ | 进度 | 风险",
+                "慢任务，试试中止按钮",
+              ],
+            ),
+          ];
+  }
+  if (view === "trace") {
+    const output = [];
+    for (const event of [...state.trace].reverse()) {
+      const node = record(
+        event.event,
+        stamp(event.at) + "  ·  " + (event.run || event.sid),
+      );
+      node.append(el("pre", JSON.stringify(event.payload, null, 2)));
+      output.push(node);
+    }
+    return output.length
+      ? output
+      : [
+          blank(
+            "暂无执行记录",
+            "发出第一条消息后，时间线会记录任务从接收到完成的过程。",
+          ),
+        ];
+  }
+  if (view === "jobs")
+    return state.jobs.length
+      ? state.jobs.map((j) => {
+          const node = record(
+            j.prompt,
+            j.kind + "  ·  " + j.id,
+            j.due ? "下次执行 " + date(j.due) : "等待匹配事件",
+          );
+          node.append(
+            operation("取消任务", "cancel", { sid: j.sid, id: j.id }),
+          );
+          return node;
+        })
+      : [
+          blank(
+            "暂无后台任务",
+            "使用 /sleep 5m 检查结果 或 /routine 0 9 * * 1-5 整理计划 创建任务。",
+          ),
+        ];
+  if (view === "wiki") {
+    const nodes = state.pages.map((p) => {
+      const node = record(
+        p.name,
+        p.kind + " · v" + p.version + "  ·  " + date(p.updated),
+        p.preview,
+      );
+      node.append(
+        button("阅读全文", async () => {
+          const data = await api(
+            "/api/page?sid=" + encodeURIComponent(p.sid) + "&key=" + p.key,
+          );
+          node.querySelector("p").textContent = data.text;
+        }),
+      );
+      return node;
+    });
+    return nodes.length
+      ? nodes
+      : [
+          blank(
+            "为这个会话添加资料",
+            "在会话中发送 /remember 标题 | 正文。使用 /search 关键词 召回相关内容。",
+          ),
+        ];
+  }
+  const total = (key) => state.usage.reduce((n, u) => n + u[key], 0);
+  const high = Math.max(1, ...state.usage.map((u) => u.input + u.output));
+  return [
+    metrics({
+      "输入 tokens": total("input"),
+      "输出 tokens": total("output"),
+      "缓存 tokens": total("cached"),
+    }),
+    ...state.usage.map((u) => {
+      const node = record(
+        u.model + " · " + u.speaker,
+        u.day + " · " + u.sid,
+        u.rounds + " 轮　" + (u.input + u.output) + " tokens",
+      );
+      const graph = el("progress");
+      graph.max = high;
+      graph.value = u.input + u.output;
+      node.append(graph);
+      return node;
+    }),
+  ];
+}
+function renderRooms() {
+  const sessions = new Map(
+    (state.demo ? localRooms : []).map((s) => [s.sid, s]),
+  );
+  for (const s of state.sessions)
+    sessions.set(s.sid, { ...sessions.get(s.sid), ...s });
+  const label = (s) => s.alias || s.name || s.sid;
+  const items = [...sessions.values()];
+  $("#rooms").replaceChildren(
+    ...items
+      .filter((s) => label(s).includes($("#filter").value))
+      .map((s) => {
+        const node = button(
+          "",
+          () => choose(s.sid),
+          "room" + (s.sid === sid ? " selected" : ""),
+        );
+        const box = el("span");
+        box.append(
+          el("strong", label(s)),
+          el(
+            "small",
+            s.sid.includes("/")
+              ? "独立话题"
+              : s.dm || s.sid === "private"
+                ? "私聊"
+                : "群聊",
+          ),
+        );
+        node.append(
+          el(
+            "span",
+            s.sid.includes("/")
+              ? "#"
+              : s.dm || s.sid === "private"
+                ? "私"
+                : "群",
+            "symbol",
+          ),
+          box,
+        );
+        return node;
+      }),
+  );
+  $("#choose").replaceChildren(
+    ...items.map((s) => new Option(label(s), s.sid, false, s.sid === sid)),
+  );
+  return sessions.get(sid);
+}
+function render() {
+  const s = renderRooms();
+  $("#heading").textContent =
+    titles[view] || s?.alias || s?.name || sid || "会话";
+  $("#subtitle").textContent =
+    (view !== "chat" ? (s?.alias || sid || "全部会话") + "  ·  " : "") +
+    (s?.model || state.models[0]) +
+    "  ·  " +
+    (s?.effort || "auto");
+  $("#connection").textContent = state.local
+    ? "本机模型"
+    : state.demo
+      ? "本地演示"
+      : state.ws;
+  $("#identity").hidden = !state.demo;
+  $("#compose").hidden = !state.demo || view !== "chat";
+  $("#remote").hidden = !state.rooms.some((r) => r.sid === sid && r.manual);
+  for (const b of document.querySelectorAll("nav button"))
+    b.classList.toggle("selected", b.dataset.view === view);
+  const main = $("#feed");
+  const open = new Set(
+    Array.from(main.querySelectorAll("details[open]"), (n) => n.dataset.fold),
+  );
+  const bottom = main.scrollHeight - main.scrollTop - main.clientHeight < 100;
+  main.replaceChildren(...feed());
+  for (const fold of main.querySelectorAll("details"))
+    fold.open = open.has(fold.dataset.fold);
+  if (bottom && view === "chat") main.scrollTop = main.scrollHeight;
+  const info = $("#activity");
+  info.replaceChildren(
+    metrics({ 执行轮次: state.runs.length, 活动任务: state.jobs.length }),
+  );
+  const run = state.runs[0];
+  if (run) {
+    const block = record(
+      run.title,
+      states[run.state] + " · " + run.model,
+      run.error || run.status,
+    );
+    if (run.state === "running")
+      block.append(operation("中止任务", "stop", {}));
+    if (["failed", "stopped"].includes(run.state) && !run.retried)
+      block.append(operation("恢复任务", "retry", { id: run.id }));
+    info.append(block);
+  }
+  const events = state.trace.slice(-14).reverse();
+  if (!events.length)
+    info.append(el("p", "收到消息后，这里会显示执行步骤和时间。", "muted"));
+  const time = el("ul", null, "timeline");
+  for (const item of events) {
+    const li = el("li");
+    li.append(
+      el("time", stamp(item.at)),
+      document.createTextNode(
+        item.payload.text || item.payload.title || item.event,
+      ),
+    );
+    time.append(li);
+  }
+  info.append(time);
+}
+async function refresh() {
+  if (working) return;
+  working = true;
+  const requested = sid;
+  try {
+    const next = await api("/api/state?sid=" + encodeURIComponent(sid));
+    if (requested !== sid) return;
+    if (!sid && (next.demo || next.sessions.length)) {
+      sid = next.demo ? "studio" : next.sessions[0].sid;
+      queueMicrotask(refresh);
+      return;
+    }
+    const data = JSON.stringify({ ...next, now: 0, view });
+    if (data !== snapshot) {
+      state = next;
+      render();
+      snapshot = data;
+    }
+  } catch (err) {
+    if (!$("#login").open) notify(err.message);
+    $("#connection").textContent = "未连接";
+    snapshot = "";
+  } finally {
+    working = false;
+  }
+}
+$("#unlock").onsubmit = async (ev) => {
+  ev.preventDefault();
+  auth = $("#password").value;
+  sessionStorage.setItem("control", auth);
+  $("#password").value = "";
+  $("#login").close();
+  await refresh();
+};
+$("#send").onsubmit = (ev) => {
+  ev.preventDefault();
+  send($("#text").value).catch((err) => notify(err.message));
+};
+$("#text").onkeydown = (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    $("#send").requestSubmit();
+  }
+};
+$("#filter").oninput = () => renderRooms();
+$("#choose").onchange = (ev) => choose(ev.target.value);
+for (const node of document.querySelectorAll("nav button"))
+  node.onclick = () => switchTo(node.dataset.view);
+for (const [label, value] of [
+  ["模型", "/model"],
+  ["定时提醒", "5秒后提醒我喝水"],
+  ["确认卡", "/ack 确认今天的计划"],
+  ["重试体验", "模拟失败"],
+  ["全部命令", "/help"],
+])
+  $("#chips").append(button(label, () => send(value)));
+$("#download").onclick = async () => {
+  const data = await api("/api/export?sid=" + encodeURIComponent(sid));
+  const href = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+  );
+  const a = el("a");
+  a.download = "trace.json";
+  a.href = href;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+};
+let remoteSid, timer;
+async function control(kind, extras = {}) {
+  try {
+    const result = await api("/api/browser", {
+      sid: remoteSid,
+      kind,
+      ...extras,
+    });
+    if (result.frame)
+      $("#frame").src = "data:image/jpeg;base64," + result.frame;
+    if (result.released) $("#takeover").close();
+  } catch (err) {
+    notify(err.message);
+    $("#takeover").close();
+  }
+}
+$("#remote").onclick = () => {
+  remoteSid = sid;
+  $("#takeover").showModal();
+  control("frame");
+  timer = setInterval(() => control("frame"), 1100);
+};
+$("#takeover").onclose = () => clearInterval(timer);
+$("#frame").onclick = (ev) =>
+  control("click", {
+    x: (1280 * ev.offsetX) / ev.target.width,
+    y: (800 * ev.offsetY) / ev.target.height,
+  });
+$("#frame").onwheel = (ev) => {
+  ev.preventDefault();
+  control("wheel", { y: ev.deltaY });
+};
+$("#release").onclick = () => control("release");
+$("#enter").onclick = () => control("key", { key: "Enter" });
+$("#type").onkeydown = (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing) {
+    control("text", { text: ev.target.value });
+    ev.target.value = "";
+  }
+};
+refresh();
+setInterval(() => {
+  if (!document.hidden && !$("#login").open) refresh();
+}, 900);
