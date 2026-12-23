@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+*.log
+*.sqlite*
+.runtime/
+node_modules/
+coverage/
+playwright-report/
+.DS_Store
+*.key
+*.pem
+*.bundle
+*.tgz
