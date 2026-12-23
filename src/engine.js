@@ -1,3 +1,4 @@
+import { changeView } from "./run-card.js";
 import { updateAccount } from "./account.js";
 import { recordRating } from "./feedback.js";
 import { ConnectionCheck } from "./connection-check.js";
@@ -301,6 +302,11 @@ export class Engine {
       this.port.cache?.delete(chat);
       if (type === "left") {
         this.welcome.leave(chat);
+        this.db.run(
+          "DELETE FROM objects WHERE category='relayContext' AND (scope=? OR instr(scope,?||'/')=1)",
+          chat,
+          chat,
+        );
         this.db.put("removed", chat, true);
         for (const item of this.work.batches().filter((b) => b.chat === chat))
           this.work.cancel(item, item.id);
@@ -503,7 +509,7 @@ export class Engine {
         return this.runtime.interrupt(r.sid, key === "children");
       if (key === "resume" && ["failed", "stopped"].includes(r.state))
         return this.retry(r);
-      return false;
+      return changeView(this, r, who, key);
     }
     const p = db.get("panel", ref);
     if (
@@ -605,7 +611,7 @@ export class Engine {
           db.put("panel", p.id, { ...p, state: "cancelled" });
       }
       db.run(
-        "DELETE FROM objects WHERE scope=? AND category IN ('snapshot','incoming')",
+        "DELETE FROM objects WHERE scope=? AND category IN ('snapshot','incoming','relayContext')",
         sid,
       );
       db.put("cleared", sid, now());

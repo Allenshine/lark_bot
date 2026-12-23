@@ -1,3 +1,5 @@
+import { publicView } from "./run-card.js";
+import { rememberReceipt } from "./relay-context.js";
 import { postSummary } from "./typography.js";
 import { clean, uid, clip } from "./store.js";
 import { posts, nonce } from "./message.js";
@@ -21,22 +23,30 @@ export class Delivery {
     const existing = this.db.get("posted", key);
     if (existing) return existing.mid;
     const mid = await this.port.send(target, type, body, nonce(key, 0));
-    this.db.put("posted", key, { mid });
+    this.db.transaction(() => {
+      this.db.put("posted", key, { mid });
+      if (type === "post" && back && back.sid !== target.sid)
+        rememberReceipt(this.db, target, mid, postSummary(body));
+      this.db.put("out", mid, {
+        sid: target.sid,
+        chat: target.chat,
+        root: target.root,
+        mid,
+        back,
+        text: clip(
+          postSummary(body) || body.header?.title?.content || type,
+          320,
+        ),
+        at: Date.now(),
+      });
+      this.db.log(target.sid, "sent", { mid, type });
+    });
     if (type === "interactive") this.checks?.mark("card");
     if (type === "post") {
       this.checks?.mark("reply");
       if (target.root) this.checks?.mark("replyInThread");
     }
-    this.db.put("out", mid, {
-      sid: target.sid,
-      chat: target.chat,
-      root: target.root,
-      mid,
-      back,
-      text: clip(postSummary(body) || body.header?.title?.content || type, 320),
-      at: Date.now(),
-    });
-    this.db.log(target.sid, "sent", { mid, type });
+
     return mid;
   }
   async text(target, text, key = uid(), back = null) {
@@ -133,6 +143,13 @@ export class Delivery {
       }
     });
   }
+  renderProgress(r) {
+    return progress(
+      r,
+      this.db.list("job", r.sid, -1).filter((x) => x.active),
+      publicView(this.db, r),
+    );
+  }
   async paint(r, force = false) {
     if (r.quiet) return;
     if (!force && Date.now() - r.painted < 1100) return;
@@ -140,10 +157,7 @@ export class Delivery {
     return this.serialize(r.sid, () =>
       this.soft(r.sid, async () => {
         const previous = this.db.get("lastCard", r.sid);
-        const card = progress(
-          r,
-          this.db.list("job", r.sid).filter((x) => x.active),
-        );
+        const card = this.renderProgress(r);
         let mid = r.mid;
         if (!mid && r.source !== "chat") mid = previous;
         if (mid) {

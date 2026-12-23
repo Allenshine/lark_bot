@@ -5,7 +5,14 @@ import { revisions, compare, printChanges } from "./knowledge-history.js";
 import { issue, invalidate } from "./console-access.js";
 import { reviewFlow } from "./review-flow.js";
 import { rollup, statsText, chart } from "./insights.js";
-import { preference, pick, selection, setPreference } from "./plans.js";
+import {
+  chooseDefault,
+  chooseTeamModel,
+  preference,
+  pick,
+  selection,
+  setPreference,
+} from "./plans.js";
 import { clip, now, address } from "./store.js";
 import { requirements, reviseSeats, pollConfig, marks } from "./decisions.js";
 import { note } from "./cards.js";
@@ -233,10 +240,10 @@ export async function command(e, m, s) {
       const available = a === "default" ? config.MODELS : picker.models;
       if (!available.includes(value))
         throw Error("可用模型为 " + available.join("、"));
-      if (a === "default") db.put("default", "model", value);
+      if (a === "default") chooseDefault(e, value);
       else if (picker.personalFor) setPreference(e, speaker, { model: value });
       else if (s.sponsor) throw Error("由赞助人选择模型");
-      else save({ model: value });
+      else chooseTeamModel(e, s, value);
       return reply("已选择 " + value + "，下轮生效");
     }
     case "/usage":

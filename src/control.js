@@ -1,3 +1,4 @@
+import { teamModel } from "./plans.js";
 import { revisions, compare } from "./knowledge-history.js";
 import { events, runDetails, healthReport } from "./inspection.js";
 import { redeem, signedIn } from "./console-access.js";
@@ -48,7 +49,9 @@ function reply(res, status, data, type) {
 }
 function state(e, sid) {
   const { db, config } = e;
-  const sessions = db.list("session", null, 120);
+  const sessions = db
+    .list("session", null, 120)
+    .map((s) => ({ ...s, ...teamModel(e, s) }));
   const runs = db.list("run", sid || null, 100);
   const queue = db.rows("SELECT state,count(*) n FROM queue GROUP BY state");
   return {

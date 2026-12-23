@@ -1,4 +1,5 @@
 import { uid, now, address, clean, clip } from "./store.js";
+import { teamModel } from "./plans.js";
 import { note } from "./cards.js";
 
 export class ChatDirectory {
@@ -26,6 +27,7 @@ export class ChatDirectory {
       !this.engine.models.nodes.get(route)?.models?.length
     )
       throw Error("原会话指定的节点未连接，尚未创建群");
+    const choice = teamModel(this.engine, session);
     const row = {
       key: m.key,
       sid: m.sid,
@@ -37,8 +39,8 @@ export class ChatDirectory {
       topic,
       copy,
       route,
-      selected: session.model || this.engine.defaultModel(),
-      effort: session.effort,
+      selected: choice.model,
+      effort: choice.effort,
       phase: "prepared",
       created: now(),
       history: copy ? this.db.get("history", m.sid, []) : undefined,
@@ -109,7 +111,10 @@ export class ChatDirectory {
         if (row.route !== "main") db.put("route", dest.chat, row.route);
         this.engine.session(dest);
         this.engine.update(dest.sid, {
-          model: row.selected,
+          model:
+            row.selected === this.engine.defaultModel()
+              ? undefined
+              : row.selected,
           effort: row.effort,
           alias: row.name,
           speaker: row.creator,

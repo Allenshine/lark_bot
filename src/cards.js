@@ -1,3 +1,4 @@
+import { duration, stepList, jobCounts } from "./run-card.js";
 import { requirements } from "./decisions.js";
 import { clip } from "./store.js";
 
@@ -84,61 +85,97 @@ const triggers = {
   api: "外部请求",
   analysis: "并行分析完成",
 };
-export function progress(run, active = []) {
+export function progress(
+  run,
+  active = [],
+  panel = { view: "default", steps: [] },
+) {
   const [label, color] = labels[run.state];
-  const elapsed = Math.max(
-    0,
-    Math.floor(((run.end || Date.now()) - run.start) / 1000),
-  );
+  const elapsed = duration((run.end || Date.now()) - run.start);
+  const { steps, view, text, saved } = panel;
+  const failures = steps.filter((x) => x.status === "失败").length;
   const title = [
     triggers[run.source],
     label,
-    run.activeChildren ? "子任务 " + run.activeChildren : "",
-    active.length ? "待触发 " + active.length : "",
+    run.activeChildren ? "👾 " + run.activeChildren + " 个子任务" : "",
+    failures ? "❌ " + failures + " 次失败" : "",
+    jobCounts(active),
   ]
     .filter(Boolean)
     .join(" · ");
   const lines = [md("**" + safe(clip(run.title, 140)) + "**")];
-  if (run.state === "running" && run.status) lines.push(md(safe(run.status)));
-  if (run.state === "running" && run.draft)
-    lines.push(md("正在生成 · " + safe(run.draft)));
+  const running = run.state === "running";
+  if (running && run.status) lines.push(md(safe(run.status)));
+  if (running && run.draft) lines.push(md("正在生成 · " + safe(run.draft)));
   if (run.error) lines.push(md(safe(run.error)));
-  if (run.steps.length)
+  if (steps.length) {
+    const caption = running
+      ? "🔧 " + steps.length + " · " + steps.at(-1).label
+      : "执行记录 · " + steps.length + " 次调用";
+    lines.push(fold(clip(caption, 90) + " · " + elapsed, stepList(steps)));
+  } else if (run.steps.length) {
     lines.push(
       fold(
-        "执行记录 · " + run.steps.length + " 步 · " + elapsed + " 秒",
+        "执行记录 · " + run.steps.length + " 步 · " + elapsed,
         run.steps
-          .slice(-18)
-          .map((x) => "- " + safe(clip(x, 130)))
+          .slice(-12)
+          .reverse()
+          .map((x) => "- " + safe(clip(x, 90)))
           .join("\n"),
       ),
     );
+  }
   if (active.length)
     lines.push(
       fold(
         "后台任务",
         active
-          .slice(0, 10)
-          .map((a) => "- " + safe(clip(a.prompt, 80)))
+          .slice(0, 8)
+          .map((a) => "- " + safe(clip(a.prompt, 64)))
           .join("\n"),
       ),
     );
-  if (run.state === "running")
-    lines.push(
-      ...buttons([
-        button(
-          run.activeChildren ? "全部中断" : "中止",
-          run.id,
-          "stop",
-          "danger",
-        ),
-        ...(run.activeChildren
-          ? [button("中断子任务", run.id, "children")]
-          : []),
-      ]),
+  if (text) {
+    lines.push({ tag: "hr" }, md(text));
+    if (view === "handover") {
+      if (saved)
+        lines.push(md("已存入当前会话的知识库 · `/wiki " + saved + "`"));
+      else
+        lines.push(
+          button(
+            "保存到当前会话知识库",
+            run.id,
+            "save-handover",
+            "primary_filled",
+          ),
+        );
+    }
+  }
+  const actions = [
+    view === "details"
+      ? button("返回", run.id, "close-view")
+      : button("详情", run.id, "details"),
+  ];
+  if (!running)
+    actions.push(
+      view === "handover"
+        ? button("返回", run.id, "close-view")
+        : button("交接", run.id, "handover"),
     );
+  if (running) {
+    actions.push(
+      button(
+        run.activeChildren ? "全部中断" : "中止",
+        run.id,
+        "stop",
+        "danger",
+      ),
+    );
+    if (run.activeChildren)
+      actions.push(button("中断子任务", run.id, "children"));
+  }
   if (["failed", "stopped"].includes(run.state))
-    lines.push(
+    actions.push(
       button(
         run.state === "failed" ? "重试" : "恢复",
         run.id,
@@ -146,6 +183,7 @@ export function progress(run, active = []) {
         "primary_filled",
       ),
     );
+  lines.push(...buttons(actions));
   return card(
     title,
     color,
@@ -153,7 +191,7 @@ export function progress(run, active = []) {
     [
       run.model,
       run.effort === "auto" ? "" : run.effort,
-      elapsed + " 秒",
+      elapsed,
       run.tokens ? run.tokens + " tokens" : "",
     ]
       .filter(Boolean)

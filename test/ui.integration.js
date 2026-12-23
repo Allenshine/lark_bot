@@ -43,6 +43,13 @@ test(
         .getByText(text, { exact: false })
         .first()
         .waitFor({ state: "visible" });
+    await click("详情");
+    await seen("本轮详情");
+    await click("交接");
+    await seen("答复摘录");
+    await click("保存到当前会话知识库");
+    await seen("已存入当前会话");
+    await click("返回");
     await click("选择 B");
     await seen("当前决定");
     await click("需求");

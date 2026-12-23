@@ -150,10 +150,15 @@ test("card payloads have callback values, bounded size and correct state transit
   ]) {
     const data = progress({ ...r, state });
     assert.ok(Buffer.byteLength(JSON.stringify(data)) < 29000);
-    assert.equal(
-      data.body.elements.find((x) => x.tag === "button")?.behaviors[0].value
-        .key,
-      key || undefined,
+    const actions = data.body.elements
+      .flatMap((x) => x.columns || [])
+      .flatMap((c) => c.elements)
+      .map((b) => b.behaviors[0].value.key);
+    assert.ok(actions.includes("details"));
+    assert.equal(actions.includes("handover"), state !== "running");
+    assert.deepEqual(
+      actions.filter((x) => ["stop", "resume"].includes(x)),
+      key ? [key] : [],
     );
   }
   const card = ballot({

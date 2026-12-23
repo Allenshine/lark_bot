@@ -133,6 +133,18 @@ test(
     assert.match(postSummary(posts[1].body), /15/);
     assert.ok(posts.every((x) => x.dest === "studio" && !x.thread));
     assert.ok(edits.some((x) => x.body.header.template === "green"));
+    const task = db.list("run", "studio")[0];
+    for (const [key, expected] of [
+      ["details", "本轮详情"],
+      ["handover", "答复摘录"],
+      ["save-handover", "已存入当前会话"],
+      ["close-view", "已完成"],
+    ]) {
+      await event(clickKind, click(task, key));
+      assert.ok(edits.at(-1).path.endsWith("/" + task.mid));
+      assert.ok(JSON.stringify(edits.at(-1).body).includes(expected));
+    }
+    assert.equal(posts.length, 2);
     await say("@_bot /验收", topic);
     const probe = db.list("probe")[0];
     assert.ok((await event(clickKind, click(probe, "connect-test"))).toast);

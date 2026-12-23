@@ -107,7 +107,10 @@ async function send(text) {
   if (!text.trim()) return;
   const response = await api("/api/demo", { ...target(), text });
   if (response.status === "ignore") notify("未触发，请在多人群里 @ 机器人");
-  else $("#text").value = "";
+  else {
+    $("#text").value = "";
+    position = "";
+  }
   await refresh();
 }
 function rich(text) {
@@ -143,6 +146,7 @@ function component(x, mid) {
           value: x.behaviors[0].value,
         });
         if (!out.ok) notify("操作无效，请检查权限或卡片状态");
+        else if (x.behaviors[0].value.key.startsWith("vote:")) position = "";
         await refresh();
       },
       x.type === "primary_filled" ? "primary" : x.type,
@@ -632,6 +636,7 @@ function renderRooms() {
   );
   return sessions.get(sid);
 }
+let position = "";
 function render() {
   const s = renderRooms();
   $("#heading").textContent =
@@ -659,7 +664,11 @@ function render() {
   const open = new Set(
     Array.from(main.querySelectorAll("details[open]"), (n) => n.dataset.fold),
   );
-  const bottom = main.scrollHeight - main.scrollTop - main.clientHeight < 100;
+  const changed = position !== view + "/" + sid;
+  position = view + "/" + sid;
+  const bottom =
+    changed || main.scrollHeight - main.scrollTop - main.clientHeight < 100;
+  if (changed) main.scrollTop = 0;
   main.replaceChildren(...feed());
   for (const fold of main.querySelectorAll("details"))
     fold.open = open.has(fold.dataset.fold);

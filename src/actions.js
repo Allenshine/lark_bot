@@ -304,7 +304,17 @@ export function catalog(engine, run, signal, step, child = false) {
       const args = item.schema.parse(call.args);
       step(item.description.split(/[，。]/)[0]);
       const callId = id();
-      db.log(sid, "tool.start", { name: call.name, callId, child }, run.id);
+      db.log(
+        sid,
+        "tool.start",
+        {
+          name: call.name,
+          callId,
+          child,
+          caption: item.description.split(/[，。]/)[0],
+        },
+        run.id,
+      );
       let result;
       try {
         result = await item.fn(args);

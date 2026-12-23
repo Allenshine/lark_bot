@@ -37,18 +37,44 @@ export function selection(engine, session, speaker) {
       personal: true,
     };
   }
-  const parent = session.root ? engine.db.get("session", session.chat) : null;
-  const chosen = [session.model, parent?.model, engine.defaultModel()].find(
-    (m) => engine.config.MODELS.includes(m) && (!isCodex(m) || session.dm),
+  return { ...teamModel(engine, session), payer, personal: false };
+}
+
+export function teamModel(engine, session) {
+  const root = session.root ? engine.db.get("session", session.chat) : session;
+  const available = engine.config.MODELS.filter(
+    (m) => !isCodex(m) || session.dm,
+  );
+  const model = [root?.model, engine.defaultModel(), ...available].find((x) =>
+    available.includes(x),
   );
   return {
-    payer,
-    model: chosen || engine.defaultModel(),
-    effort: session.effort || parent?.effort || engine.config.DEFAULT_EFFORT,
-    personal: false,
+    model: model || engine.defaultModel(),
+    effort: root?.effort || engine.config.DEFAULT_EFFORT,
   };
 }
 
+export function chooseTeamModel(engine, session, model, effort) {
+  const root = session.root
+    ? engine.session({ sid: session.chat, chat: session.chat, dm: false })
+    : session;
+  if (!engine.config.MODELS.includes(model) || (!root.dm && isCodex(model)))
+    throw Error("当前会话不能使用此模型");
+  const patch = { model: model === engine.defaultModel() ? undefined : model };
+  if (effort) patch.effort = effort;
+  engine.update(root.sid, patch);
+}
+
+export function chooseDefault(engine, model) {
+  if (!engine.config.MODELS.includes(model)) throw Error("未配置该模型");
+  const db = engine.db;
+  db.transaction(() => {
+    db.put("default", "model", model);
+    for (const item of db.list("session", null, -1)) {
+      if (item.model === model) engine.update(item.sid, { model: undefined });
+    }
+  });
+}
 export function pick(engine, session, who) {
   const { enabled, linked, models, model, effort } = preference(engine, who);
   if ((enabled && linked) || (session.sponsor === who && linked))
@@ -71,6 +97,8 @@ export function updatePicker(engine, p, who, key) {
   if (p.personalFor) {
     if (p.personalFor !== who || current.personalFor !== who) return false;
   } else if (!engine.admin(who) || session.sponsor) return false;
+  p.model = current.model;
+  p.effort = current.effort;
   const [kind, value, ...more] = key.split(":");
   if (more.length) return false;
   if (kind === "model") {
@@ -86,7 +114,7 @@ export function updatePicker(engine, p, who, key) {
   else return false;
   const change = { model: p.model, effort: p.effort };
   if (p.personalFor) setPreference(engine, who, change);
-  else engine.update(p.sid, change);
+  else chooseTeamModel(engine, session, p.model, p.effort);
   return true;
 }
 export function cutoff(range, t, zone) {
