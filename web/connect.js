@@ -17,6 +17,26 @@ const messages = {
     "操作已取消或请求失败。请先在飞书确认应用是否已经创建。",
     "未连接",
   ],
+  invalid: [
+    "检查应用 ID",
+    "请在本机配置中核对 FEISHU_APP_ID。应以 cli_ 开头，后接 16 位十六进制字符。",
+    "应用 ID 无效",
+  ],
+  incomplete: [
+    "本机配置不完整",
+    "请核对应用密钥、管理员标识和模型凭据。配置文件只保留在本机。",
+    "等待配置",
+  ],
+  occupied: [
+    "端口已被使用",
+    "请确认之前的服务是否仍在运行，或在配置中更换 PORT。",
+    "未连接",
+  ],
+  restart: [
+    "本机配置已修改",
+    "之前启动的机器人仍在使用旧配置。请退出连接服务再重新启动，以应用新的权限和模型设置。",
+    "等待重启",
+  ],
   unpaired: [
     "需要管理员标识",
     "请在本机配置中核对 ADMIN_IDS 和 ALLOWED_USERS。不要把密钥发到聊天中。",
@@ -39,12 +59,12 @@ const messages = {
   ],
   online: [
     "飞书已连接",
-    "远端模型仍需通过对话验证。请在测试群 @ 机器人发送 /debug。",
+    "远端模型仍需通过对话验证。请在测试群 @ 机器人发送 /验收，点击卡片，再试着提问。",
     "长连接已就绪",
   ],
   ready: [
     "包工头已连接",
-    "将机器人加入测试群，@ 它发送 /debug，再试试「10 秒后提醒我喝水」。\n此状态表示长连接和模型已就绪，群内事件送达还需实际发消息验证。",
+    "将机器人加入测试群，@ 它发送 /验收，点击「验证按钮回调」。再试试「10 秒后提醒我喝水」。\n此状态表示长连接和模型已就绪，群内事件送达还需实际发消息验证。",
     "长连接已就绪",
   ],
   offline: [
@@ -53,7 +73,32 @@ const messages = {
     "离线",
   ],
 };
-function render({ phase, url, qr, expires, model }) {
+const items = {
+  mention: "群内 @",
+  card: "发卡",
+  click: "按钮回调",
+  refresh: "原卡更新",
+  model: "模型回答",
+  reply: "正文送达",
+  replyInThread: "话题回复",
+};
+function render({ phase, url, qr, expires, model, seen }) {
+  const evidence = get("evidence");
+  if (evidence) {
+    evidence.hidden = !Array.isArray(seen);
+    evidence.replaceChildren();
+    if (Array.isArray(seen)) {
+      for (const [key, label] of Object.entries(items)) {
+        const li = document.createElement("li");
+        li.className = seen.includes(key) ? "yes" : "";
+        li.textContent = li.className ? "✓ " + label : "待验证 · " + label;
+        evidence.append(li);
+      }
+      const hint = document.createElement("li");
+      hint.textContent = "本次启动以来的全应用记录，可能来自不同对话。";
+      evidence.append(hint);
+    }
+  }
   const [title, desc, state] = messages[phase] || messages.offline;
   get("title").textContent = title;
   get("state").textContent = state;

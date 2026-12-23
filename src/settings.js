@@ -174,8 +174,13 @@ export function settings(env, demo = false) {
   }
   return { ...v, demo, root, personal, targets, workerKeys };
 }
+export function validAppId(value) {
+  return typeof value === "string" && /^cli_[\da-fA-F]{16}$/.test(value);
+}
 export function missing(config) {
   const errors = [];
+  if (config.FEISHU_APP_ID && !validAppId(config.FEISHU_APP_ID))
+    errors.push("有效的 FEISHU_APP_ID（cli_ 后接 16 位十六进制字符）");
   for (const k of ["FEISHU_APP_ID", "FEISHU_APP_SECRET", "ADMIN_IDS"])
     if (!config[k]?.length) errors.push(k);
   if (

@@ -1,7 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { validAppId, settings, missing } from "../src/settings.js";
 import { pairingPage } from "../src/pairing.js";
 
+test("invalid application identifiers fail before the SDK starts", () => {
+  for (const id of [
+    "cli_fake",
+    "CLI_" + "f".repeat(16),
+    "cli_" + "0".repeat(17),
+    "cli_" + "G".repeat(16),
+  ]) {
+    assert.equal(validAppId(id), false);
+    assert.ok(
+      missing(settings({ FEISHU_APP_ID: id })).some((e) =>
+        e.includes("FEISHU_APP_ID"),
+      ),
+    );
+  }
+  assert.ok(validAppId("cli_" + "Bca1".repeat(4)));
+});
 test("onboarding page is scoped to this session, does not transmit credentials and cannot be triggered cross-origin", async (t) => {
   let starts = 0;
   const url = "https://open.feishu.cn/page/launcher?example=1";

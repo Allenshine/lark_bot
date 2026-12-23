@@ -18,7 +18,7 @@ async function run() {
   const needs = demo ? [] : missing(cfg);
   if (needs.length) {
     console.error(
-      "尚缺 " +
+      "请配置 " +
         needs.join("、") +
         "。配置 .env 后再启动，或先运行 npm run demo。",
     );
@@ -52,11 +52,34 @@ async function run() {
         ? "模拟飞书，使用本机模型。"
         : "本地演示不会连接飞书或模型服务。",
     );
+  const report = () => {
+    if (!process.connected) return;
+    const snapshot = engine.checks.snapshot();
+    process.send(
+      {
+        connection: snapshot.connection,
+        seen: snapshot.checks.filter((x) => x.current).map((x) => x.key),
+      },
+      () => {},
+    );
+  };
+  let closing = false;
   const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    process.off("message", requested);
+    if (process.connected) process.disconnect();
     await control.close();
     await engine.stop();
     db.close();
   };
+  function requested(value) {
+    if (value === "connection-report" && !closing) report();
+  }
+  if (process.send && !demo && process.argv.includes("--supervised")) {
+    process.once("disconnect", shutdown);
+    process.on("message", requested);
+  }
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   engine.start();

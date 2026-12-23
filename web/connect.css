@@ -85,6 +85,34 @@ footer {
   line-height: 1.7;
   color: #627593;
 }
+#evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 18px;
+  max-width: 670px;
+  font-size: 13px;
+  color: #526383;
+}
+#evidence[hidden] {
+  display: none;
+}
+#evidence li {
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #f1f5fb;
+}
+#evidence li.yes {
+  color: #056549;
+  background: #e2f7ee;
+}
+#evidence li:last-child {
+  width: 100%;
+  background: transparent;
+  padding-left: 0;
+}
 footer {
   border-top: 1px solid #dde5f1;
   padding-top: 20px;

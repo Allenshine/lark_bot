@@ -22,7 +22,7 @@ test("new app enrollment binds one creator without overwriting credentials", asy
     );
     assert.deepEqual(opts.addons.callbacks.items, ["card.action.trigger"]);
     return {
-      client_id: "cli_demo",
+      client_id: "cli_" + "a".repeat(16),
       client_secret: "random",
       user_info: { open_id: "ou_owner" },
     };
@@ -39,7 +39,7 @@ test("incomplete creator information prevents startup and remote model injection
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, ".env.local");
   const register = async () => ({
-    client_id: "cli_app",
+    client_id: "cli_" + "2".repeat(16),
     client_secret: "local",
   });
   await assert.rejects(

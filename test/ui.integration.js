@@ -214,8 +214,25 @@ test(
         .evaluate((e) => e.scrollWidth <= window.innerWidth),
     );
     state.phase = "ready";
+    state.seen = [
+      "mention",
+      "card",
+      "click",
+      "refresh",
+      "reply",
+      "model",
+      "ou_hidden",
+    ];
     await page.reload();
     await page.getByText("长连接已就绪").waitFor();
+    await page.getByText("✓ 按钮回调").waitFor();
+    await page.getByText("待验证 · 话题回复").waitFor();
+    assert.ok(!(await page.textContent("body")).includes("ou_hidden"));
+    assert.ok(
+      await page
+        .locator("body")
+        .evaluate((e) => e.scrollWidth <= window.innerWidth),
+    );
     assert.equal(await page.locator("#code").getAttribute("src"), null);
     assert.equal(await page.locator("#launch").getAttribute("href"), null);
   },

@@ -74,7 +74,7 @@ test("clear cancels old prompts, progress and pending recovery but preserves rec
 });
 test("model alias validates its own endpoint and never borrows a personal credential", async () => {
   const values = {
-    FEISHU_APP_ID: "demo",
+    FEISHU_APP_ID: "cli_" + "9".repeat(16),
     FEISHU_APP_SECRET: "demo",
     ADMIN_IDS: "owner",
     MODELS: "alias",
