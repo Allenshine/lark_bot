@@ -26,11 +26,11 @@
 /ack get 确认单编号
 ```
 
-请从飞书的 @ 菜单选择成员。无人被提及时默认请发起人确认。代确认人可以代替左侧成员确认。全员确认或完成一次选择会唤醒原会话。普通投票默认不启动模型，支持 `[once]`、`[per-user]`、`[latest]`，分别表示全卡一次、每人一次、可改票。`/feedback` 统计最近的结论评价。结论评价由模型在给出分析结论时选择发起，每个会话两次邀请至少间隔两小时。
+请从飞书的 @ 菜单选择成员。无人被提及时默认请发起人确认。代确认人可以代替左侧成员确认。全员确认或完成一次选择会唤醒原会话。普通投票默认不启动模型，支持 `[once]`、`[per-user]`、`[latest]`，分别表示全卡一次、每人一次、可改票。`/feedback` 统计最近的结论评价。`/feedback list` 显示摘要和分类。`/feedback show 评价编号` 回看本会话的提问和对应结论。结论评价由模型在给出分析结论时选择发起，每个会话两次邀请至少间隔两小时。
 
 确认单支持 `[all]`、`[any]` 或最少人数。达到要求后自动关闭。`||` 后是完成时交给助手的补充指令。修改名单时保留仍在名单内的记录。投票支持 `once`、`multi`、`per-user` 和 `latest`。选项可附点击后展示的文字，投票标签可按路径分级查询。在标签后加 `wake` 可让每次有效投票都触发后续处理。
 
-管理员用 `/chat 群名 @成员` 建群，群名以 `topic ` 开头时创建话题群。`/fork 群名 @成员` 会带入原会话当前文字上下文和模型设置，务必确认新成员有权接收这些资料。`/send 已知群会话ID 消息` 向已接入的群发消息，对方引用回复或点表情会回到发送方会话。`/onboard 指令` 配置入群自动任务，`/onboard off` 恢复入群提示卡。
+管理员用 `/chat 群名 @成员` 建群，群名以 `topic ` 开头时创建话题群。`/fork 群名 @成员` 会带入原会话当前文字上下文和模型设置，务必确认新成员有权接收这些资料。`/send 已知群会话ID 消息` 向已接入的群发消息，对方引用回复或点表情会回到发送方会话。在 ID 后加 `[none]`、`[reply]`、`[reaction]` 或 `[reply,reaction]` 控制回流。`/onboard 指令` 配置入群自动任务，`/onboard off` 恢复入群提示卡。
 
 ## 后台执行
 
@@ -54,7 +54,7 @@
 - `/remember 标题 | 正文` 保存笔记。`/skill 标题 | 正文` 由管理员保存文本操作手册。`/skill` 查看手册。`/wiki` 列条目。`/wiki 编号 [版本]` 查看指定内容。管理员使用 `/wiki restore 编号 版本` 恢复指定版本，`/wiki remove 编号` 移除索引。`/search 关键词` 按标题和正文匹配。检索结果可进入模型上下文。
 - `/doc read 文档ID`、`/doc import 文档ID 名称`、`/doc refresh 条目编号`、`/doc watch 文档ID 处理要求` 和 `/doc publish 笔记编号` 仅管理员私聊可用。外部来源只读，刷新保留旧版本。发布会创建新的飞书文档，写入纯文本段落，单次最多 50 行、每行 1,500 字。
 - `/files` 查看文件，`/export 文件名` 将文件发回会话。导出限管理员。附件以会话分目录，不跨会话读取。
-- `/review owner/repo#123` 请模型审阅配置允许的 GitHub PR。`/review watch owner/repo#123` 追踪状态更新。均限管理员私聊。只读访问，最多获取前 50 个文件的变更片段，模型上下文还会截断长结果。不会向 GitHub 发评论、批准或合并。
+- `/review owner/repo#123` 只读分页加载允许的 GitHub PR，锁定源和目标提交，分批审阅。`/review watch owner/repo#123` 追踪状态变化。`/review list` 列出快照，`/review show 编号` 查看历史汇总，`/review more 编号` 接续下一批。仅管理员私聊。每批最多 8 个片段，最多载入 3,000 个文件，单文件最多 40,000 字符，共 750,000 字符。缺少补丁、截断或分析失败时标注范围。不会向 GitHub 评论、批准或合并。
 - `/db list`、`/db get 键`、`/db put 键 内容`、`/db delete 键` 是管理员的会话键值存储。
 
 ## 额度和管理员
@@ -64,3 +64,37 @@
 `/admin list`、`/admin add @成员`、`/admin remove @成员` 管理管理员。环境中的初始管理员固定保留。授予管理员前请考虑其可访问的文档、群、模型路由和工具。
 
 `/gateway` 查询可用模型节点。`/gateway 名称` 设置本群路由，`/gateway main` 回到主节点。管理员私聊用 `/browser open https://example.org`、`/browser read`、`/browser click 可见文字`、`/browser handoff`、`/browser close` 操作独立浏览器。交接后在本机工作台继续。
+
+## 任务的进度和筛选
+
+```text
+/parallel 复盘交付 | 找出延期因素 | 梳理遗漏测试 | 检查文档
+/tasks
+/tasks 批次编号
+/cancel 分支编号
+/job pause 计划编号
+/job resume 计划编号
+/job edit 计划编号 汇总通过的工作项
+/job time 计划编号 15m
+/doc watch 文档ID idle=10m 归纳变更
+/event {"all":[{"path":"text","op":"has","value":"上线"}]} | 整理发布说明
+/hook release | 总结本次构建 | {"any":[{"path":"status","op":"eq","value":"failed"}]}
+```
+
+并行分析每批 1 到 8 个问题，单个会话同时最多 4 批，每批最多 3 个分支同时执行。单个分支只读。完成或失败的分支都会进入最后汇总，可以随时继续在原会话提问。整批取消时不会发出汇总。分支状态保存在本地数据库，重启时只重做未完成的分支。任务编号与计划编号分别从 `/tasks` 和 `/jobs` 获取。
+
+`/job time` 也可以修改周期任务的五段 cron。停改监控在最后一次变动后等待指定时长，连续修改会重新计算等待时间。事件、订阅和外部通道的匹配条件可以用关键词或 JSON 表达。所有 `all` 需满足，非空的 `any` 至少命中一条，命中 `except` 任意一条就排除。点分路径最多 8 层，支持 eq、neq、has、prefix、exists、gt、gte、lt 和 lte。外部通道读取提交的 JSON 字段，消息事件可用 text、speaker、chat、kind 等字段。
+
+## 会话数据库
+
+```text
+/sql create tasks
+/sql exec tasks create table todo (id integer primary key, title text)
+/sql exec tasks insert into todo (title) values ('检查日志')
+/sql exec tasks select * from todo
+/sql describe tasks
+/sql admin tasks add @同事
+/sql admin tasks remove @同事
+```
+
+管理员可建库，名称在当前服务内唯一。库主和管理员可授权其他人执行查询与写入。查询结果直接发到当前会话。删除需要使用 `/sql remove 库名 当前版本号`，操作不可撤销。SQL 在独立的内存 SQLite 实例中执行，成功后检查版本再保存。每次最多 12 条语句，每条最多返回 250 行。时间、库容量和结果体积都有限制。服务自身的记录另库存放。

@@ -1,5 +1,5 @@
 import { formatMarkdown as markdown, richPost } from "./typography.js";
-import { address, clip, hash } from "./store.js";
+import { address, clip, hash, redactAccess } from "./store.js";
 
 export function object(raw) {
   if (typeof raw === "object") return raw ?? {};
@@ -101,7 +101,7 @@ export function inbound(data, bot) {
     dm: m.chat_type === "p2p",
     mentioned: mentions.some((x) => x.id?.open_id === bot),
     parent: m.parent_id || "",
-    text: parsed.text.trim(),
+    text: redactAccess(parsed.text.trim()),
     files: parsed.files,
     source: "chat",
     time: Number(m.create_time) || Date.now(),

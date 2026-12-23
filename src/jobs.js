@@ -1,3 +1,4 @@
+import { compile, passes } from "./filters.js";
 import { Cron } from "croner";
 import { id, now, hash, clean, clip, uid } from "./store.js";
 
@@ -32,6 +33,7 @@ export function wake(target, source, text, key = uid(), extra = {}) {
     text,
     key: "wake:" + key,
     time: now(),
+    task: target.task,
     ...extra,
   };
 }
@@ -61,6 +63,7 @@ export class Jobs {
     const { chat, root, sid, speaker, dm } = target;
     const job = {
       id: params.id || id(),
+      task: target.task,
       direct: params.direct === true,
       chat,
       root,
@@ -93,12 +96,21 @@ export class Jobs {
       job.every = Math.max(5000, interval(params.every || "5m"));
       job.check = params.check;
       if (!job.check) throw Error("缺少监控对象");
+      if (params.idle) {
+        job.idle = interval(params.idle);
+        if (job.idle > 86400000) throw Error("停改等待时间不得超过一天");
+        job.every = Math.min(
+          job.every,
+          Math.max(5000, Math.floor(job.idle / 3)),
+        );
+      }
       job.last = params.last;
       job.due = now() + job.every;
       job.until =
         now() + Math.min(interval(params.timeout || "7d"), 7 * 86400000);
     } else if (["feed", "event", "hook", "onboard"].includes(kind)) {
       job.match = params.match || "";
+      job.filter = compile(kind === "hook" ? params.filter : job.match);
       job.source = params.source || chat;
       if (kind === "hook" && !/^[\w-]{1,64}$/.test(job.match))
         throw Error("事件通道名称不合法");
@@ -112,9 +124,39 @@ export class Jobs {
     if (!admin && j.speaker !== speaker)
       throw Error("只有创建者或管理员能取消任务");
     j.active = false;
+    j.finished = now();
     this.db.put("job", key, j);
     this.db.log(sid, "job.cancelled", { id: key });
     return j;
+  }
+  schedule(target, id, action, details, admin) {
+    const item = this.db.get("job", id || "");
+    if (
+      !item ||
+      !item.active ||
+      item.sid !== target.sid ||
+      (item.speaker !== target.speaker && !admin)
+    )
+      throw Error("只能管理当前会话中授权的活动任务");
+    if (this.busy.has(item.id)) throw Error("正在执行检查，请稍后再试");
+    if (action === "pause") item.paused = true;
+    else if (action === "resume") {
+      item.paused = false;
+      if (item.kind === "cron")
+        item.due = next(item.cron, this.config.TIME_ZONE);
+    } else if (action === "edit") {
+      if (!details?.trim()) throw Error("请输入新任务内容");
+      item.prompt = clip(details, 4000);
+    } else if (action === "time") {
+      if (item.kind === "clock") item.due = now() + interval(details);
+      else if (item.kind === "cron") {
+        if (details.split(/\s+/).length !== 5) throw Error("请使用五段 cron");
+        item.due = next(details, this.config.TIME_ZONE);
+        item.cron = details;
+      } else throw Error("只能修改周期计划和一次性提醒的时间");
+    } else throw Error("支持 pause、resume、time、edit");
+    this.db.log(item.sid, "job." + action, { id, actor: target.speaker });
+    return this.db.put("job", id, item);
   }
   trigger(j, details = "", end = false) {
     const key = j.id + ":" + ++j.seq;
@@ -130,6 +172,7 @@ export class Jobs {
         directReminder: j.direct,
       },
     );
+    if (!["clock", "watch", "review", "doc"].includes(j.kind)) delete item.task;
     this.db.enqueue(item);
     j.lastRun = now();
     if (end) j.active = false;
@@ -140,7 +183,7 @@ export class Jobs {
     for (const j of this.active()) {
       if (!["event", "feed"].includes(j.kind) || input.chat !== j.source)
         continue;
-      if (j.match && !input.text.includes(j.match)) continue;
+      if (j.paused || !passes(j.filter ?? compile(j.match), input)) continue;
       if (j.kind === "event" && j.sid !== input.sid) continue;
       const key = j.id + ":" + input.key;
       if (this.db.get("delivery", key)) continue;
@@ -165,7 +208,13 @@ export class Jobs {
     this.db.transaction(() => {
       this.db.put("hook", key, { key, slug, at: now(), payload });
       for (const j of this.active()) {
-        if (j.kind !== "hook" || j.match !== slug) continue;
+        if (
+          j.kind !== "hook" ||
+          j.match !== slug ||
+          j.paused ||
+          !passes(j.filter, payload)
+        )
+          continue;
         this.trigger(j, "事件 " + key + "\n" + JSON.stringify(payload));
         count++;
       }
@@ -179,7 +228,7 @@ export class Jobs {
     return this.tools.execute(sid, check, AbortSignal.timeout(15000));
   }
   async poll(job) {
-    if (this.busy.has(job.id)) return;
+    if (this.busy.has(job.id) || job.paused || !job.active) return;
     this.busy.add(job.id);
     try {
       if (job.kind === "clock")
@@ -195,7 +244,14 @@ export class Jobs {
       this.db.transaction(() => {
         job.due = now() + job.every;
         job.errors = 0;
-        if (job.last !== undefined && result !== job.last) {
+        if (job.idle) {
+          if (job.last !== undefined && result !== job.last) {
+            job.changedAt = now();
+          } else if (job.changedAt && now() - job.changedAt >= job.idle) {
+            this.trigger(job, "资料已停止变动，最新版本 " + clip(result, 400));
+            delete job.changedAt;
+          }
+        } else if (job.last !== undefined && result !== job.last) {
           if (!job.latched)
             this.trigger(job, "检测到变化\n" + clip(result, 1500));
           job.latched = true;
@@ -222,7 +278,7 @@ export class Jobs {
   }
   async tick() {
     const list = this.active()
-      .filter((j) => j.due && j.due <= now())
+      .filter((j) => !j.paused && j.due && j.due <= now())
       .slice(0, 16);
     await Promise.all(list.map((j) => this.poll(j)));
   }

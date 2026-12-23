@@ -82,6 +82,7 @@ const triggers = {
   browser: "浏览器已交还",
   retry: "重试",
   api: "外部请求",
+  analysis: "并行分析完成",
 };
 export function progress(run, active = []) {
   const [label, color] = labels[run.state];

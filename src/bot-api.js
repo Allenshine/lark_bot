@@ -206,7 +206,12 @@ export class BotApi {
     return {
       isActive: !!slot || queue.n > 0,
       pendingWork: {
-        subagents: slot?.run.activeChildren || 0,
+        subagents:
+          (slot?.run.activeChildren || 0) +
+          this.e.work
+            .status(sid)
+            .flatMap((x) => x.branches)
+            .filter((b) => ["pending", "running"].includes(b.state)).length,
         sleeps: jobs.some((j) => j.kind === "clock"),
         watches: jobs.filter((j) =>
           ["watch", "doc", "event", "feed"].includes(j.kind),

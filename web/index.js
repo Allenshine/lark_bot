@@ -299,25 +299,38 @@ function feed() {
           ),
         ];
   }
-  if (view === "jobs")
-    return state.jobs.length
-      ? state.jobs.map((j) => {
-          const node = record(
-            j.prompt,
-            j.kind + "  ·  " + j.id,
-            j.due ? "下次执行 " + date(j.due) : "等待匹配事件",
-          );
-          node.append(
-            operation("取消任务", "cancel", { sid: j.sid, id: j.id }),
-          );
-          return node;
-        })
+  if (view === "jobs") {
+    const background = state.background.map((b) => {
+      const note = b.branches
+        .map((x) => x.status + " · " + x.title.slice(0, 60))
+        .join("\n");
+      const node = record(b.title, "并行分析 · " + b.id, note);
+      node.append(
+        operation("取消分析", "cancel-batch", { sid: b.sid, id: b.id }),
+      );
+      return node;
+    });
+    return background.length || state.jobs.length
+      ? background.concat(
+          state.jobs.map((j) => {
+            const node = record(
+              j.prompt,
+              (j.paused ? "已暂停 · " : "") + j.kind + "  ·  " + j.id,
+              j.due ? "下次执行 " + date(j.due) : "等待匹配事件",
+            );
+            node.append(
+              operation("取消任务", "cancel", { sid: j.sid, id: j.id }),
+            );
+            return node;
+          }),
+        )
       : [
           blank(
             "暂无后台任务",
             "使用 /sleep 5m 检查结果 或 /routine 0 9 * * 1-5 整理计划 创建任务。",
           ),
         ];
+  }
   if (view === "stories") return storiesView();
   if (view === "wiki") {
     const nodes = state.pages.map((p) => {
@@ -646,7 +659,10 @@ function render() {
   if (bottom && view === "chat") main.scrollTop = main.scrollHeight;
   const info = $("#activity");
   info.replaceChildren(
-    metrics({ 执行轮次: state.runs.length, 活动任务: state.jobs.length }),
+    metrics({
+      执行轮次: state.runs.length,
+      活动任务: state.jobs.length + state.background.length,
+    }),
   );
   const run = state.runs[0];
   if (run) {
@@ -711,7 +727,17 @@ async function refresh() {
 }
 $("#unlock").onsubmit = async (ev) => {
   ev.preventDefault();
-  auth = $("#password").value;
+  const key = $("#password").value.trim();
+  try {
+    auth = key.startsWith("join_")
+      ? (await api("/api/ops/exchange", { code: key })).token
+      : key;
+  } catch (err) {
+    $("#password").setCustomValidity(err.message);
+    $("#password").reportValidity();
+    $("#password").oninput = () => $("#password").setCustomValidity("");
+    return;
+  }
   sessionStorage.setItem("control", auth);
   $("#password").value = "";
   $("#login").close();

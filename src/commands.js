@@ -1,3 +1,5 @@
+import { issue, invalidate } from "./console-access.js";
+import { reviewFlow } from "./review-flow.js";
 import { rollup, statsText, chart } from "./insights.js";
 import { preference, pick, selection, setPreference, cutoff } from "./plans.js";
 import { clip, now, address } from "./store.js";
@@ -20,7 +22,7 @@ const groups = [
   ],
   [
     "后台",
-    "/sleep 5m 消息 · /routine 0 9 * * 1-5 提示 · /event 关键词 | 提示 · /jobs 查看 · /cancel 编号",
+    "/sleep 5m 消息 · /routine 0 9 * * 1-5 提示 · /event 关键词 | 提示 · /parallel 并行分析 · /tasks 进度 · /jobs 查看 · /cancel 编号",
   ],
   [
     "资料",
@@ -28,7 +30,7 @@ const groups = [
   ],
   [
     "管理",
-    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /subscribe · /hook · /watch · /doc · /review · /browser · /db",
+    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /subscribe · /hook · /watch · /doc · /review · /browser · /db · /sql",
   ],
 ];
 const usage = {
@@ -36,7 +38,8 @@ const usage = {
   "/routine": "/routine [fresh] 分 时 日 月 星期 提示词",
   "/doc": "/doc read|import|watch 文档ID，或 /doc publish 笔记编号",
   "/watch": "/watch 30s | 查询命令 | 变更后要做的事",
-  "/review": "/review [watch] owner/repo#编号",
+  "/review":
+    "/review [watch] owner/repo#编号 · /review list | show 编号 | more 编号",
   "/subscribe": "/subscribe 来源群ID | 关键词 | 提示词",
   "/hook": "/hook 通道名 | 提示词",
   "/db": "/db list | get 键 | put 键 内容 | delete 键",
@@ -190,6 +193,12 @@ export async function command(e, m, s) {
     }
     case "/ops": {
       admin();
+      if (a === "token") return issue(e, m);
+      if (a === "revoke") {
+        personal();
+        invalidate(e, speaker);
+        return reply("已注销你的工作台会话及待使用登录码");
+      }
       const counts = db.rows(
         "select state,count(*) n from queue group by state",
       );
@@ -334,6 +343,7 @@ export async function command(e, m, s) {
         if (config.ADMIN_IDS.includes(who) || db.list("admin").length <= 1)
           throw Error("不能移除初始管理员或最后一名管理员");
         db.delete("admin", who);
+        invalidate(e, who);
       }
       db.log(sid, "access.change", { speaker, a, who });
       return reply("管理员设置已更新");
@@ -433,6 +443,15 @@ export async function command(e, m, s) {
       await e.ask(m, { ...spec, kind: cmd === "/poll" ? "poll" : "choice" });
       return true;
     }
+    case "/parallel":
+    case "/tasks":
+      return e.work.command(m, cmd, arg, reply);
+    case "/job": {
+      const item = jobs.schedule(m, b, a, rest.join(" "), isAdmin);
+      return reply(
+        (item.paused ? "已暂停 " : "已更新 ") + item.id + "　" + item.prompt,
+      );
+    }
     case "/jobs":
       return reply(
         jobs
@@ -442,6 +461,7 @@ export async function command(e, m, s) {
               "`" +
               j.id +
               "` " +
+              (j.paused ? "已暂停 · " : "") +
               j.kind +
               " · " +
               j.prompt +
@@ -450,6 +470,7 @@ export async function command(e, m, s) {
           .join("\n\n") || "没有后台任务",
       );
     case "/cancel":
+      if (a && e.work.cancel(m, a)) return reply("已取消 " + a);
       jobs.cancel(sid, requireText(a, "/cancel 编号"), speaker, isAdmin);
       return reply("已取消 " + a);
     case "/sleep":
@@ -491,7 +512,10 @@ export async function command(e, m, s) {
     case "/hook":
       admin();
       return job(
-        jobs.create(m, "hook", requireText(right, hint), { match: left }),
+        jobs.create(m, "hook", requireText(right, hint), {
+          match: left,
+          filter: last,
+        }),
       );
     case "/work": {
       personal();
@@ -567,6 +591,42 @@ export async function command(e, m, s) {
       const panels = db
         .list("panel", sid, 200)
         .filter((x) => x.kind === "rating");
+      if (a === "list")
+        return reply(
+          panels
+            .slice(0, 25)
+            .map(
+              (x) =>
+                x.id +
+                " · " +
+                (x.category || "综合") +
+                " · " +
+                x.question +
+                " (" +
+                Object.keys(x.votes).length +
+                ")",
+            )
+            .join("\n") || "还没有邀请过评价",
+        );
+      if (a === "show") {
+        const item = panels.find((x) => x.id === b);
+        if (!item) throw Error("未找到评价");
+        const source = (item.questionIds || [])
+          .map((id) => db.get("incoming", id))
+          .filter((x) => x && x.sid === sid)
+          .map((x) => x.text)
+          .join("\n");
+        const run = db.get("run", item.run || "");
+        return reply(
+          [
+            item.question,
+            "原始提问",
+            source || "无记录",
+            "当时结论",
+            run?.sid === sid ? clip(run.answer, 4800) : "无记录",
+          ].join("\n\n"),
+        );
+      }
       const votes = panels.flatMap((x) => Object.values(x.votes));
       return show(
         "近期评价",
@@ -667,10 +727,17 @@ export async function command(e, m, s) {
       if (!/^[a-zA-Z0-9]+$/.test(token)) throw Error(hint);
       if (a === "watch")
         return job(
-          jobs.create(m, "doc", rest.join(" ") || "文档内容有更新 " + token, {
-            check: token,
-            last: await jobs.sample("doc", token, sid),
-          }),
+          jobs.create(
+            m,
+            "doc",
+            (rest[0]?.startsWith("idle=") ? rest.slice(1) : rest).join(" ") ||
+              "文档内容有更新 " + token,
+            {
+              idle: rest[0]?.startsWith("idle=") ? rest[0].slice(5) : null,
+              check: token,
+              last: await jobs.sample("doc", token, sid),
+            },
+          ),
         );
       const doc = await e.port.document(token);
       if (a === "read") return reply(clip(doc, 16000));
@@ -697,13 +764,10 @@ export async function command(e, m, s) {
             last: await jobs.sample("review", b, sid),
           }),
         );
-      if (!arg) throw Error(hint);
-      m.text =
-        "请审阅 " +
-        arg +
-        " 的改动，按严重性指出问题并引用文件和代码位置。请使用 review 工具。";
-      return false;
+      return reviewFlow(e, m, arg, reply);
     }
+    case "/sql":
+      return e.databases.command(m, arg, reply);
     case "/db": {
       admin();
       const table = "data:" + sid;
@@ -749,23 +813,21 @@ export async function command(e, m, s) {
     case "/fork": {
       admin();
       const people = [...new Set([speaker, ...members(arg, m)])];
-      const group = await e.port.chat(
-        clip(requireText(arg, cmd + " 新群名称"), 55),
-        people,
-        a === "topic",
+
+      const topic = a === "topic";
+      const name = requireText(
+        (topic ? arg.slice(5) : arg).replace(/(?:^|\s)@[^\s]+/g, "").trim(),
+        cmd + " 新群名称",
       );
-      const dest = address(group.chat_id);
-      e.session(dest);
-      db.put("route", dest.chat, db.get("route", chat, "main"));
-      e.update(dest.sid, { model: s.model, effort: s.effort, alias: arg });
-      if (cmd === "/fork") {
-        db.put("history", dest.sid, db.get("history", sid, []));
-        db.put("summary", dest.sid, db.get("summary", sid, ""));
-      }
+      const row = await e.directory.make(m, name, people, {
+        topic,
+        copy: cmd === "/fork",
+      });
       return reply(
         "已创建 " +
-          group.chat_id +
-          (cmd === "/fork" ? "，并带入文字上下文" : ""),
+          row.target +
+          (row.copy ? "，并带入文字上下文" : "") +
+          (row.noticeError ? "。群提示暂未发送，将自动重试。" : ""),
       );
     }
     case "/send": {
@@ -773,14 +835,20 @@ export async function command(e, m, s) {
       const dest = db.get("session", a || "");
       if (!dest || dest.dm || !e.allowed(speaker, dest.chat))
         throw Error("请选择已接入的群会话");
-      const body = requireText(words.slice(1).join(" "), "/send 目标会话 消息");
+      const mode = /^\[(none|reply|reaction|reply,reaction)\]$/.exec(
+        b || "",
+      )?.[1];
+      const body = requireText(
+        words.slice(mode ? 2 : 1).join(" "),
+        "/send 目标会话 消息",
+      );
       await d.text(dest, body, m.key + "relay", {
         ...s,
         speaker,
-        reply: true,
-        reaction: true,
+        reply: mode ? mode.includes("reply") : true,
+        reaction: mode ? mode.includes("reaction") : true,
       });
-      return reply("已发送，回复和表情将回到当前会话");
+      return reply("已发送。回流设置 " + (mode || "reply,reaction"));
     }
     default:
       return false;

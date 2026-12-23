@@ -105,3 +105,48 @@ test(
     assert.equal(rooms.rooms.size, 1);
   },
 );
+test(
+  "setup page generates an official confirmation link and erases the QR once connected",
+  { timeout: 25000 },
+  async (t) => {
+    const { pairingPage } = await import("../src/pairing.js");
+    const state = { phase: "idle" };
+    const service = pairingPage({
+      port: 0,
+      initiate() {
+        Object.assign(state, {
+          phase: "waiting",
+          url: "https://open.feishu.cn/page/launcher?sample=1",
+          expires: Date.now() + 120000,
+        });
+      },
+      getStatus: () => state,
+    });
+    const link = await service.listen();
+    t.after(() => service.close());
+    const browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 850 },
+    });
+    await page.goto(link);
+    await page.getByRole("button", { name: "生成飞书授权码" }).click();
+    await page.getByText("等待本人确认").waitFor();
+    await page.locator("#code").evaluate((img) => img.decode());
+    assert.equal(await page.locator("#launch").getAttribute("href"), state.url);
+    assert.ok(
+      await page
+        .locator("body")
+        .evaluate((e) => e.scrollWidth <= window.innerWidth),
+    );
+    state.phase = "ready";
+    await page.reload();
+    await page.getByText("长连接已就绪").waitFor();
+    assert.equal(await page.locator("#code").getAttribute("src"), null);
+    assert.equal(await page.locator("#launch").getAttribute("href"), null);
+  },
+);

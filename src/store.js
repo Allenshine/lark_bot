@@ -9,9 +9,15 @@ export const id = () => uid().slice(0, 12);
 export const now = () => Date.now();
 export const clip = (s, n = 240) =>
   String(s ?? "").length > n ? String(s).slice(0, n) + "…" : String(s ?? "");
+export function redactAccess(s) {
+  return String(s ?? "").replace(
+    /(?:join|ops)_[A-Za-z0-9_-]{43}/g,
+    "[已隐藏登录凭据]",
+  );
+}
 export function clean(s) {
   return clip(
-    String(s)
+    redactAccess(s)
       .replace(
         /(?:Bearer\s+|sk-|gh[pousr]_|github_pat_|t-)[a-zA-Z0-9_./+-]{12,}/gi,
         "[redacted]",

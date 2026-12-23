@@ -9,6 +9,13 @@ export function catalog(engine, run, signal, step, child = false) {
   const { db, jobs, library, tools, config, rooms } = engine;
   const { sid, speaker } = run;
   const admin = engine.admin(speaker) && run.dm && run.provenance === "chat";
+  if (run.review)
+    return {
+      definitions: [],
+      invoke: async () => {
+        throw Error("只读审阅禁用工具");
+      },
+    };
   const entries = new Map();
   const add = (name, description, props, fn) => {
     const schema = z.strictObject(props);
@@ -181,21 +188,52 @@ export function catalog(engine, run, signal, step, child = false) {
         return { waiting: p.id };
       },
     );
+    if (run.source === "chat")
+      add(
+        "background",
+        "仅在明确要求后台并行分析并稍后汇报时使用，独立读取资料、全部完成后自动汇总",
+        {
+          title: str.max(300),
+          questions: z.array(str.max(1800)).min(1).max(8),
+        },
+        ({ title, questions }) => {
+          const b = engine.work.create(run, title, questions);
+          engine.work.tick();
+          return { id: b.id, branches: b.branches, queued: true };
+        },
+      );
     add(
       "parallel",
       "将两个或三个独立的只读问题交给并行分析任务，结果汇总后继续",
       { questions: z.array(str).min(2).max(3) },
       ({ questions }) => engine.parallel(run, questions, signal, step),
     );
-    add(
-      "conclusion",
-      "仅在给出分析或排查结论时，申请在答案送达后收集一次评价",
-      { summary: str.max(140) },
-      ({ summary }) => {
-        run.feedback = summary;
-        return { ok: true };
-      },
-    );
+    if (!run.quiet && run.source === "chat")
+      add(
+        "conclusion",
+        "仅在给出分析或排查结论时，申请在答案送达后收集一次评价",
+        {
+          summary: str.max(140),
+          category: z
+            .enum([
+              "咨询",
+              "故障定位",
+              "代码评审",
+              "产品需求",
+              "数据分析",
+              "测试验证",
+              "环境配置",
+              "文档",
+              "综合",
+            ])
+            .optional(),
+        },
+        ({ summary, category }) => {
+          run.feedback = summary;
+          run.subject = category;
+          return { ok: true };
+        },
+      );
     if (admin)
       add(
         "shell",

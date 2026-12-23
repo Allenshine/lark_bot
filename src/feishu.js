@@ -4,7 +4,7 @@ import {
   LoggerLevel,
 } from "@larksuiteoapi/node-sdk";
 import { setTimeout as wait } from "node:timers/promises";
-import { uid, clip, clean } from "./store.js";
+import { uid, clip, clean, redactAccess } from "./store.js";
 import { parseBlock } from "./revisions.js";
 import { unpack } from "./message.js";
 
@@ -205,7 +205,10 @@ export class Feishu {
     return (r.items || []).slice(0, 40).map((m) => {
       const content = unpack(m.msg_type, m.body?.content, this.bot);
       return {
-        text: clip(content.text, 2500),
+        text: clip(redactAccess(content.text), 2500),
+        time: Number(m.create_time) || undefined,
+        mid: m.message_id,
+        bot: m.sender?.id === this.bot,
         sender: m.sender?.id,
         files: content.files.map((f) => ({ ...f, mid: m.message_id })),
       };
@@ -230,9 +233,10 @@ export class Feishu {
     form.set(image ? "image" : "file", new Blob([bytes]), name);
     return this.request(image ? "/im/v1/images" : "/im/v1/files", "POST", form);
   }
-  async chat(name, people, topic = false) {
+  async chat(name, people, topic = false, uuid = uid()) {
     return this.request(
-      "/im/v1/chats?user_id_type=open_id&set_bot_manager=true&uuid=" + uid(),
+      "/im/v1/chats?user_id_type=open_id&set_bot_manager=true&uuid=" +
+        enc(uuid),
       "POST",
       {
         name,
@@ -251,7 +255,7 @@ export class Feishu {
     );
     return (res.items || []).reverse().map((m) => ({
       speaker: m.sender?.id,
-      text: unpack(m.msg_type, m.body?.content, this.bot).text,
+      text: redactAccess(unpack(m.msg_type, m.body?.content, this.bot).text),
       mid: m.message_id,
       time: m.create_time,
     }));

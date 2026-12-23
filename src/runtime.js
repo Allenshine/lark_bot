@@ -1,3 +1,4 @@
+import { offerChoice } from "./intent.js";
 import { reminderAnswer } from "./reminders.js";
 import { selection, cutoff } from "./plans.js";
 import { Checkpoint } from "./checkpoint.js";
@@ -13,7 +14,9 @@ const guide = `你是飞书中的团队协作助手，使用提问者的语言�
 仅使用列表里提供的函数，工具调用失败后说明具体影响。需要并行分析互不依赖的材料时可使用 parallel。`;
 
 function context(engine, run, input) {
-  const snippets = engine.library.search(run.sid, input.text, 3);
+  const snippets = run.review
+    ? []
+    : engine.library.search(run.sid, input.text, 3);
   const today = new Date().toLocaleString("zh-CN", {
     timeZone: engine.config.TIME_ZONE,
   });
@@ -57,6 +60,7 @@ function startRun(engine, input) {
   return {
     id: id(),
     resuming: input.resuming,
+    task: input.task || input.key,
     chat,
     root,
     sid,
@@ -66,6 +70,7 @@ function startRun(engine, input) {
     source,
     provenance: input.provenance || source,
     story: input.story,
+    review: input.review,
     depth,
     model,
     payer,
@@ -155,6 +160,7 @@ export class Runtime {
             .payer !== "team")) ||
       input.files?.length ||
       input.fresh ||
+      slot.run.review ||
       input.story ||
       slot.run.story ||
       !["chat", "api", "callback", "reaction"].includes(input.source) ||
@@ -175,6 +181,8 @@ export class Runtime {
       slot.run.id,
     );
     if (input.mid) void this.engine.delivery.reaction(input, "OneSecond");
+    delete slot.run.feedback;
+    delete slot.run.subject;
     slot.inbox.push(input);
     slot.run.keys.push(input.key);
     slot.run.people = [
@@ -204,6 +212,10 @@ export class Runtime {
           sender: proxy?.speaker || entry.sender,
           text: entry.text,
           forwarded: !!proxy,
+          mid: entry.mid || key,
+          root: key === input.root,
+          authorIsBot: !proxy && !!entry.bot,
+          created: entry.time,
         });
         input.files = [...(input.files || []), ...entry.files];
       }
@@ -217,6 +229,8 @@ export class Runtime {
     while (slot.remaining.length) {
       signal.throwIfAborted();
       const call = slot.remaining[0];
+      delete run.feedback;
+      delete run.subject;
       checkpoint.begin(call);
       let value;
       try {
@@ -447,6 +461,9 @@ export class Runtime {
       let result =
         slot.answer ??
         (!slot.inbox.length ? reminderAnswer(engine, input, r) : undefined) ??
+        (!slot.inbox.length
+          ? await offerChoice(engine, input, r)
+          : undefined) ??
         (await this.modelLoop(slot, slot.messages, signal, slot.files));
       while (slot.inbox.length && !r.waiting) {
         result = await this.modelLoop(slot, slot.messages, signal, []);
@@ -461,14 +478,20 @@ export class Runtime {
           ? "silent"
           : "done";
       if (r.state === "done") {
-        r.answer = clip(result, 64000);
-        await delivery.text(
+        r.answer = clip((input.review ? input.heading : "") + result, 64000);
+        r.answerIds = await delivery.text(
           r,
           r.answer,
           "answer:" + (input.deliveryKey || input.key),
         );
       }
       db.transaction(() => {
+        if (r.state === "done" && input.review)
+          db.put("reviewResult", input.batch, {
+            sid,
+            run: r.id,
+            text: r.answer,
+          });
         if (r.state === "done") db.log(sid, "reply", { text: r.answer }, r.id);
         persist(engine, r, [
           ...slot.history,
@@ -494,6 +517,12 @@ export class Runtime {
           await engine.ask(r, {
             kind: "rating",
             question: r.feedback,
+            category: r.subject || "综合",
+            run: r.id,
+            questionIds: r.keys
+              .filter((key) => key.startsWith("msg:"))
+              .map((key) => key.slice(4)),
+            answerIds: r.answerIds,
             options: ["已解决", "部分解决", "未解决"],
           });
           db.put("feedbackAt", sid, now());
@@ -519,6 +548,7 @@ export class Runtime {
         {
           state: r.state,
           elapsed: r.end - r.start,
+          task: r.task,
           tokens: r.tokens,
           error: r.error,
         },

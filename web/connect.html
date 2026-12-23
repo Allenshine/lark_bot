@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>连接飞书 · 包工头</title>
+    <link rel="stylesheet" href="/connect.css" />
+  </head>
+  <body>
+    <main>
+      <div class="logo">
+        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="12" fill="#2546cc" />
+          <path
+            fill="white"
+            d="M8 24v-2q0-8 8-11v7h2V9h4v9h2v-7q8 3 8 11v2zM6 26h28v3H6z"
+          /></svg
+        >包工头
+      </div>
+      <section>
+        <div class="intro">
+          <small>飞书机器人 · 本机连接</small>
+          <h1 id="title">正在检查连接</h1>
+          <p id="description">请保持本机服务运行。</p>
+          <a id="launch" rel="noreferrer noopener" target="_blank" hidden
+            >打开飞书确认页 ↗</a
+          >
+          <button id="start" hidden>生成飞书授权码</button>
+        </div>
+        <div id="status" role="status">
+          <img id="code" alt="飞书应用创建授权码" hidden />
+          <strong id="state">检查中</strong><span id="time"></span>
+        </div>
+      </section>
+      <footer>
+        应用凭据只写入本机。初次接入仅限创建者使用，使用后请关闭此页面。请勿转发地址或二维码。
+      </footer>
+    </main>
+    <script type="module" src="/connect.js"></script>
+  </body>
+</html>

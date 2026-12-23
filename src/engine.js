@@ -8,6 +8,9 @@ import { Tools } from "./tools.js";
 import { Handbook } from "./handbook.js";
 import { Stories } from "./stories.js";
 import { Library } from "./library.js";
+import { Databases } from "./databases.js";
+import { ChatDirectory } from "./chat-directory.js";
+import { WorkStreams } from "./work-streams.js";
 import { Runtime } from "./runtime.js";
 import { Delivery } from "./delivery.js";
 import { welcome } from "./cards.js";
@@ -30,6 +33,9 @@ export class Engine {
     this.jobs = new Jobs(config, db, port, this.tools);
     this.delivery = new Delivery(db, port);
     this.runtime = new Runtime(this);
+    this.work = new WorkStreams(this);
+    this.directory = new ChatDirectory(this);
+    this.databases = new Databases(this);
     this.pending = new Map();
     this.handlers = new Map();
     this.emoji = new Map();
@@ -174,6 +180,8 @@ export class Engine {
   }
   start() {
     this.recover();
+    this.work.resume();
+    this.work.tick();
     this.db.prune();
     const every = (ms, fn) => {
       const timer = setInterval(() => {
@@ -189,6 +197,8 @@ export class Engine {
     };
     every(350, () => this.pump());
     every(1000, () => this.jobs.tick());
+    every(1000, () => this.work.tick());
+    every(10000, () => this.directory.reconcile());
     every(60000, () => this.rooms.sweep());
     every(60000, () => this.handbook.tick());
     every(3600000, () => this.db.prune());
@@ -198,6 +208,7 @@ export class Engine {
   async stop() {
     this.stopped = true;
     this.port.close();
+    await this.work.close();
     this.timers.forEach(clearInterval);
     for (const entry of this.emoji.values()) clearTimeout(entry.timer);
     for (const key of this.runtime.running.keys()) this.runtime.interrupt(key);
@@ -209,6 +220,7 @@ export class Engine {
     this.timers.forEach(clearInterval);
     for (const entry of this.emoji.values()) clearTimeout(entry.timer);
     await Promise.allSettled(this.delivery.lanes.values());
+    await Promise.allSettled(this.databases.queues.values());
     await this.rooms.stop();
     this.models.close();
   }
@@ -279,6 +291,8 @@ export class Engine {
       this.port.cache?.delete(chat);
       if (type === "left") {
         this.db.put("removed", chat, true);
+        for (const item of this.work.batches().filter((b) => b.chat === chat))
+          this.work.cancel(item, item.id);
         for (const [sid, slot] of this.runtime.running)
           if (slot.run.chat === chat) this.runtime.interrupt(sid);
         for (const j of this.jobs
@@ -288,6 +302,7 @@ export class Engine {
         return;
       }
       this.db.delete("removed", chat);
+      if (this.db.get("createdChat", chat)?.at > now() - 300000) return;
       const speaker = data.operator_id?.open_id;
       if (!this.allowed(speaker, chat) || this.db.get("quiet", chat)) return;
       const t = address(chat);
@@ -544,6 +559,7 @@ export class Engine {
     );
     if (pending.n) throw Error("请等待排队中的消息处理完毕");
     const last = db.get("lastCard", sid);
+    for (const item of this.work.batches(sid)) this.work.cancel(item, item.id);
     const removed = [];
     db.transaction(() => {
       for (const group of [
@@ -600,6 +616,7 @@ export class Engine {
       text: [previous.text, ...additions].join("\n"),
       key: "retry:" + run.id,
       resuming: run.id,
+      task: run.task,
       deliveryKey: previous.deliveryKey || previous.key,
       provenance: previous.provenance || previous.source,
       source: run.state === "failed" ? "retry" : "recover",

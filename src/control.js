@@ -1,3 +1,4 @@
+import { redeem, signedIn } from "./console-access.js";
 import { rollup } from "./insights.js";
 import { BotApi } from "./bot-api.js";
 import { createServer } from "node:http";
@@ -56,6 +57,7 @@ function state(e, sid) {
     queue,
     models: config.MODELS,
     jobs: e.jobs.active(sid || undefined),
+    background: e.work.status(sid || undefined),
     usage: db.totals(sid ? { sid } : {}),
     stories: db.list("story", sid || null, 60).map(({ base, ...s }) => s),
     proposals: db.list("proposal", sid || null, 60).map(({ text, ...p }) => p),
@@ -142,6 +144,12 @@ async function action(e, path, data) {
   switch (path) {
     case "/api/clear":
       return { cancelled: await e.clear(s.sid, "console") };
+    case "/api/cancel-batch": {
+      const batch = db.get("batch", data.id);
+      if (!batch || batch.sid !== s.sid || !e.work.cancel(batch, data.id))
+        throw Error("任务已结束或不存在");
+      return { ok: true };
+    }
     case "/api/cancel":
       return e.jobs.cancel(s.sid, data.id, null, true);
     case "/api/stop":
@@ -199,6 +207,9 @@ export function consoleServer(e) {
           ok: true,
           mode: config.demo ? "demo" : "live",
           active: e.pending.size,
+          ws: config.demo
+            ? "demo"
+            : e.port.socket?.getConnectionStatus?.().state || "starting",
         });
       const hook = /^\/events\/([\w-]{1,64})$/.exec(path);
       if (hook && req.method === "POST" && auth(req, config.HOOK_TOKEN)) {
@@ -218,7 +229,62 @@ export function consoleServer(e) {
         return await botApi.handle(req, parsed, body, (code, data) =>
           reply(res, code, data),
         );
-      const identity = auth(req, secret);
+      if (
+        path === "/api/ops/exchange" &&
+        req.method === "POST" &&
+        req.headers["content-type"]?.startsWith("application/json")
+      ) {
+        const result = redeem(e, (await body(req)).code);
+        return result
+          ? reply(res, 200, result)
+          : reply(res, 401, { error: "登录码无效或已过期" });
+      }
+      const operator = signedIn(e, req);
+      const root = auth(req, secret);
+      const identity = root || !!operator;
+
+      const dataRoute =
+        /^\/api\/db\/([A-Za-z][\w-]{0,47})(?:\/(exec|token))?$/.exec(path);
+      if (dataRoute) {
+        const [, name, method] = dataRoute;
+        const token = /^Bearer ([\w-]{43})$/.exec(
+          req.headers.authorization || "",
+        )?.[1];
+        if (
+          req.headers.origin ||
+          (!identity && !e.databases.authorized(name, token))
+        )
+          return reply(res, 401, { error: "需要有效的数据库令牌" });
+        const row = e.databases.find(name);
+        if (root && req.method === "POST" && method === "token") {
+          const input = await body(req);
+          const result = e.databases.rotate(
+            { sid: row.sid, speaker: config.ADMIN_IDS[0] },
+            name,
+            input.revoke === true,
+          );
+          return reply(res, 200, { token: result });
+        }
+        if (!method && req.method === "GET")
+          return reply(res, 200, e.databases.info(row));
+        if (method === "exec" && req.method === "POST") {
+          const input = await body(req);
+          return reply(
+            res,
+            200,
+            await e.databases.exec(
+              row.sid,
+              name,
+              input.sql,
+              input.params,
+              identity ? undefined : token,
+            ),
+          );
+        }
+        return reply(res, 405, { error: "无效请求" });
+      }
+      if (path === "/api/ops/databases" && req.method === "GET" && identity)
+        return reply(res, 200, e.databases.list(null));
       const publicDemo =
         config.demo &&
         !config.CONTROL_TOKEN &&
@@ -264,7 +330,13 @@ export function consoleServer(e) {
         req.method === "POST" &&
         req.headers["content-type"]?.startsWith("application/json")
       ) {
-        return reply(res, 200, await action(e, path, await body(req)));
+        const request = await body(req);
+        if (operator) {
+          if (signedIn(e, req) !== operator)
+            return reply(res, 401, { error: "登录已失效" });
+          db.log(request.sid || "", "console.action", { operator, path });
+        }
+        return reply(res, 200, await action(e, path, request));
       }
       reply(res, 404, { error: "接口不存在" });
     } catch (err) {

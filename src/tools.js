@@ -1,3 +1,4 @@
+import { PullRequests } from "./repository.js";
 import { imageType } from "./media.js";
 import { worksheet } from "./worksheet.js";
 import { spawn } from "node:child_process";
@@ -190,43 +191,6 @@ export class Tools {
     }
   }
   async review(ref, diff = true) {
-    const match =
-      /^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)\/?$/.exec(
-        ref,
-      );
-    if (!match || !this.config.REVIEW_REPOS.includes(match[1]))
-      throw Error("请先配置允许审阅的项目，再指定 owner/repo#编号");
-    const [, repo, num] = match;
-    const headers = { Accept: "application/vnd.github+json" };
-    if (this.config.GITHUB_TOKEN)
-      headers.Authorization = "Bearer " + this.config.GITHUB_TOKEN;
-    async function query(path) {
-      const res = await fetch(
-        "https://api.github.com/repos/" + repo + "/pulls/" + num + path,
-        { headers, redirect: "error", signal: AbortSignal.timeout(16000) },
-      );
-      if (!res.ok) throw Error("GitHub API " + res.status);
-      return res.json();
-    }
-    const pr = await query("");
-    const state = {
-      repo,
-      num,
-      title: pr.title,
-      state: pr.state,
-      head: pr.head.sha,
-      merged: pr.merged,
-      comments: pr.review_comments,
-    };
-    if (diff) {
-      state.summary = clip(pr.body, 2000);
-      state.files = (await query("/files?per_page=50")).map((f) => ({
-        path: f.filename,
-        change: f.status,
-        patch: clip(f.patch, 4000),
-      }));
-      state.total = pr.changed_files;
-    }
-    return state;
+    return new PullRequests(this.config).inspect(ref, diff);
   }
 }
