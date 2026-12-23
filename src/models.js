@@ -1,3 +1,11 @@
+import {
+  dateSource,
+  verifyTime,
+  localAnalysis,
+  checkedReport,
+  exactCalculation,
+  verifyCalculation,
+} from "./local-analysis.js";
 import { inlineNotes, verifyDates } from "./minutes.js";
 import { smallLocalModel, relevantFunctions } from "./intent.js";
 import { readCompletion } from "./stream.js";
@@ -56,10 +64,13 @@ export class Models {
       local && smallLocalModel(request.model) && run.source === "chat"
         ? inlineNotes(messages)
         : null;
+    let analysis, calculation, timing;
     if (local) {
       request.temperature = 0;
       if (smallLocalModel(request.model)) {
         functions = relevantFunctions(run, messages, functions);
+        analysis = localAnalysis(run, messages);
+        if (analysis) request.messages = analysis.messages;
         if (
           files?.length &&
           !files.some((f) => f.mime) &&
@@ -172,6 +183,24 @@ export class Models {
         }
       }
       if (
+        smallLocalModel(request.model) &&
+        !run.review &&
+        !run.story &&
+        !files?.length &&
+        !functions.length
+      ) {
+        const question =
+          analysis?.question ??
+          (["chat", "dispatch"].includes(run.source) &&
+          request.messages.at(-1)?.role === "user"
+            ? request.messages.at(-1).content
+            : null);
+        if (question && !question.startsWith("{")) {
+          calculation = exactCalculation(question);
+          timing = dateSource(question);
+        }
+      }
+      if (
         files?.some((f) => f.mime) &&
         !/(发卡|提醒|导出|记住|请保存|创建|生成文件|上传|查阅|搜索)/.test(
           run.title,
@@ -247,15 +276,28 @@ export class Models {
         );
       const result = await readCompletion(
         res,
-        notesToCheck ? undefined : onText,
+        notesToCheck || analysis || timing || calculation !== undefined
+          ? undefined
+          : onText,
       );
       const message = result.choices?.[0]?.message;
       if (!message) throw Error("模型未返回消息");
       const usage = result.usage || {};
       return {
-        text: verifyDates(
-          notesToCheck,
-          message.content || message.refusal || "",
+        text: verifyTime(
+          timing,
+          verifyCalculation(
+            calculation,
+            checkedReport(
+              analysis,
+              verifyDates(
+                notesToCheck,
+                message.content || message.refusal || "",
+              ),
+            ),
+            step,
+          ),
+          step,
         ),
         calls: (message.tool_calls || [])
           .map(decodeCall)

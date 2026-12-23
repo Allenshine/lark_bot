@@ -211,6 +211,10 @@ test(
     await engine.delivery.retryUpdates([]);
     const board = db.list("panel").find((x) => x.kind === "board");
     assert.equal(board.phase, "complete");
+    assert.deepEqual(
+      board.entries.map((x) => x.excerpt.trim()),
+      ["5", "7"],
+    );
     assert.equal(board.entries.filter((x) => x.state === "complete").length, 2);
     await event(clickKind, click(board, "inspect-task:" + board.entries[1].id));
     assert.ok(edits.at(-1).path.endsWith("/" + board.mid));
@@ -218,7 +222,27 @@ test(
     const summary = db.list("run", "studio/topic-d")[0];
     assert.equal(summary.state, "done");
     assert.ok(summary.tokens > 0);
+    assert.match(summary.answer, /计算 2 加 3[\s*]+5/);
+    assert.match(summary.answer, /计算 3 加 4[\s*]+7/);
+    assert.doesNotMatch(summary.answer, /\d{13}/);
     assert.equal(db.list("dead").length, 0);
+    await say(
+      "@_bot /parallel 根据提供的信息提取时间 | 李明周三提交设计稿，李明什么时候提交？ | 小张周五联调，联调是周几？",
+      { root: "topic-d", thread: "thread-d" },
+    );
+    while (engine.work.active.size)
+      await Promise.all([...engine.work.active.values()].map((x) => x.job));
+    await engine.drain();
+    await engine.delivery.retryUpdates([]);
+    const dates = db
+      .list("panel")
+      .find((x) => x.kind === "board" && x.question.includes("提取时间"));
+    assert.match(dates.entries[0].excerpt, /周三/);
+    assert.match(dates.entries[1].excerpt, /周五/);
+    const dated = db.list("run", "studio/topic-d")[0];
+    assert.match(dated.answer, /周三/);
+    assert.match(dated.answer, /周五/);
+    assert.doesNotMatch(dated.answer, /周[一二四六日天]|\d{13}/);
     const snap = engine.checks.snapshot();
     const keys = snap.checks.filter((x) => x.current).map((x) => x.key);
     for (const key of [
