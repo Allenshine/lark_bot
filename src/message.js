@@ -9,7 +9,7 @@ export function object(raw) {
     return { text: String(raw || "") };
   }
 }
-export function unpack(type, raw, bot) {
+export function unpack(type, raw, bot, mentions = []) {
   const body = object(raw);
   const files = [];
   const collect = (x) => {
@@ -28,8 +28,17 @@ export function unpack(type, raw, bot) {
       return x
         .map((y) => walk(y, level + 1))
         .join(Array.isArray(x[0]) ? "\n" : "");
-    if (x.tag === "at")
-      return x.user_id === bot ? "" : "@" + (x.user_name || x.user_id || "");
+    if (x.tag === "at") {
+      const mention = mentions.find(
+        (m) => m.key === x.user_id || m.id?.open_id === x.user_id,
+      );
+      const who = mention?.id?.open_id || x.user_id;
+      if (who && who === bot) return "";
+      return (
+        "@" +
+        String(mention?.name || x.user_name || who || "").replace(/^@/, "")
+      );
+    }
     if (x.tag === "emotion") return ":" + x.emoji_type + ":";
     if (x.tag === "a") return (x.text || "") + " " + (x.href || "");
     if (x.file_key || x.image_key) {
@@ -57,7 +66,14 @@ export function unpack(type, raw, bot) {
       .filter(Boolean)
       .join("\n");
   };
-  let text = walk(body);
+  const post = type === "post" ? (body.post ?? body) : body;
+  const localized =
+    type === "post" && !post.content
+      ? (post.zh_cn ??
+        post.en_us ??
+        Object.values(post).find((locale) => Array.isArray(locale?.content)))
+      : null;
+  let text = walk(localized || post);
   if (!text && type === "share_chat") text = "群名片 " + body.chat_id;
   if (!text && type === "share_user") text = "联系人 " + body.user_id;
   if (!text && type === "location")
@@ -75,7 +91,7 @@ export function inbound(data, bot) {
   const speaker = sender.sender_id.open_id;
   if (speaker === bot || sender.sender_type !== "user") return null;
   const mentions = m.mentions || [];
-  const parsed = unpack(m.message_type, m.content, bot);
+  const parsed = unpack(m.message_type, m.content, bot, mentions);
   const people = mentions
     .map((item) => item.id?.open_id)
     .filter((who) => who && who !== bot);
@@ -85,8 +101,7 @@ export function inbound(data, bot) {
     const who = item.id?.open_id;
 
     if (item.key)
-      parsed.text = parsed.text.replaceAll(
-        item.key,
+      parsed.text = parsed.text.replaceAll(item.key, () =>
         who === bot ? "" : "@" + (item.name || who),
       );
   }

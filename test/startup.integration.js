@@ -111,7 +111,13 @@ test(
     assert.ok(patched > 0 && answered);
     const required = ["mention", "card", "click", "refresh", "reply", "model"];
     const ready = await check("ready", required);
-    assert.deepEqual(Object.keys(ready).sort(), ["model", "phase", "seen"]);
+    assert.deepEqual(ready.trials, { group: "answered" });
+    assert.deepEqual(Object.keys(ready).sort(), [
+      "model",
+      "phase",
+      "seen",
+      "trials",
+    ]);
     const diagnostics = JSON.parse(
       execFileSync(process.execPath, [script("ops"), "diagnostics"], {
         cwd,

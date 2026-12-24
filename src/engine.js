@@ -54,7 +54,11 @@ export class Engine {
     this.timers = [];
     this.background = new Set();
     this.stopped = false;
+    // Rotating the configured owner must not leave the previous owner privileged.
+    for (const user of db.get("policy", "configuredAdmins", []))
+      if (!config.ADMIN_IDS.includes(user)) db.delete("admin", user);
     for (const user of config.ADMIN_IDS) db.put("admin", user, user);
+    db.put("policy", "configuredAdmins", config.ADMIN_IDS);
   }
   admin(user) {
     return !!user && !!this.db.get("admin", user);
@@ -257,6 +261,12 @@ export class Engine {
   }
   receive(type, raw) {
     const data = raw.event ?? raw;
+    const app = this.config.FEISHU_APP_ID;
+    if (
+      app &&
+      [raw.header?.app_id, data.app_id].some((value) => value && value !== app)
+    )
+      return {};
     const key =
       raw.header?.event_id ||
       data.event_id ||
@@ -419,6 +429,7 @@ export class Engine {
       seen: now(),
       name: meta.title || session.name,
     });
+    this.checks.bind(m);
     db.put("incoming", m.mid, m);
     const waiting = db.get("forward", m.sid);
     if (waiting && waiting.until >= now() && waiting.speaker === m.speaker) {

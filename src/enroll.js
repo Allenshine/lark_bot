@@ -2,7 +2,7 @@ import { registerApp } from "@larksuiteoapi/node-sdk";
 import { existsSync } from "node:fs";
 import { link, writeFile, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { settings } from "./settings.js";
+import { settings, validAppId } from "./settings.js";
 
 export const permissions = {
   preset: false,
@@ -18,6 +18,7 @@ export const permissions = {
       "im:resource",
       "im:chat:read",
       "im:chat.members:read",
+      "im:chat.members:bot_access",
     ],
   },
   events: {
@@ -61,7 +62,7 @@ export async function enroll(
   const id = result.client_id,
     secret = result.client_secret;
   if (
-    !/^cli_[A-Za-z0-9_-]+$/.test(id) ||
+    !validAppId(id) ||
     !secret ||
     /[\s"\\]/.test(secret) ||
     (owner && !/^ou_[A-Za-z0-9_-]+$/.test(owner))

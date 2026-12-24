@@ -58,6 +58,7 @@ async function run() {
     process.send(
       {
         connection: snapshot.connection,
+        trials: snapshot.trials,
         seen: snapshot.checks.filter((x) => x.current).map((x) => x.key),
       },
       () => {},

@@ -241,6 +241,26 @@ export function createInspector(ui) {
       ),
     );
     const nodes = [header];
+    const stages = {
+      sent: "已发卡",
+      clicked: "已点击，等待回答",
+      answered: "已收到模型答复回执",
+      expired: "已过期",
+    };
+    for (const [key, label] of Object.entries({
+      group: "群内 @",
+      private: "私聊",
+      topic: "话题内 @",
+    })) {
+      const stage = info.trials?.[key];
+      nodes.push(
+        row(
+          label + " · 同一会话验收",
+          stages[stage] || "待发送 /验收",
+          stage === "answered" ? "agreed" : "muted",
+        ),
+      );
+    }
     for (const issue of info.issues) nodes.push(el("p", issue, "warning"));
     const checks = el("section", null, "proof");
     for (const item of info.checks) {

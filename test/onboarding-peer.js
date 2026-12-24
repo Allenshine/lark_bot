@@ -73,6 +73,8 @@ Feishu.prototype.connect = async function (accept) {
     click(probe, "connect-test", "ou_case"),
   );
   assert.ok(result.toast);
+  for (let i = 0; i < 50 && patched === 0; i++) await wait(50);
+  assert.ok(patched > 0);
   await say("ou_case", "只回复数字，7 加 8 是多少？");
   for (let i = 0; i < 550 && answered == null; i++) await wait(100);
   assert.equal(answered, true);

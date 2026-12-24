@@ -138,6 +138,7 @@ async function tick() {
         phase: ready === false ? "model" : ready ? "ready" : "online",
         model: cfg.MODELS[0],
         seen: report.seen,
+        trials: report.trials,
       };
       return;
     }

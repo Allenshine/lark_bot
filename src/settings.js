@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { z } from "zod";
 
@@ -46,13 +47,22 @@ const options = z.object({
   DATA_DIR: z.string().default(".runtime"),
   WORKERS: z.coerce.number().int().min(1).max(24).default(4),
 });
+// Keep local history, files, workers and control credentials scoped to the installed application.
+export function liveDirectory(env) {
+  const base = resolve(env.DATA_DIR || ".runtime", "live");
+  if (!env.FEISHU_APP_ID) return base;
+  const tag = createHash("sha256")
+    .update(env.FEISHU_APP_ID)
+    .digest("hex")
+    .slice(0, 24);
+  return resolve(base, tag);
+}
 export function settings(env, demo = false) {
   const v = options.parse(env);
   new Intl.DateTimeFormat("zh", { timeZone: v.TIME_ZONE });
-  const root = resolve(
-    v.DATA_DIR,
-    demo ? (env.LOCAL_AI_URL ? "local-model" : "playground") : "live",
-  );
+  const root = demo
+    ? resolve(v.DATA_DIR, env.LOCAL_AI_URL ? "local-model" : "playground")
+    : liveDirectory(v);
   const keys = z
     .record(z.string(), z.string().regex(/^PERSONAL_KEY_[A-Z0-9_]+$/))
     .parse(JSON.parse(v.PERSONAL_KEYS));

@@ -19,13 +19,24 @@ const labels = {
   check: "验收卡点击完成",
 };
 
+function kind(input) {
+  return input.dm ? "private" : input.root ? "topic" : "group";
+}
 function view(item) {
   const done = !!item.clicked;
   const elements = [
     {
       tag: "markdown",
       content: done
-        ? "已收到你的点击，原卡片已更新。请在群里 **@包工头** 开始使用。"
+        ? item.sid
+          ? "按钮已回传。请在" +
+            (item.dm
+              ? "本私聊直接"
+              : item.root
+                ? "本话题 @包工头 "
+                : "本群 @包工头 ") +
+            "提问「7 加 8 是多少？」并核对回答。"
+          : "私聊按钮回传成功。可在群里 @包工头 发送 /验收。"
         : "这是一张连通性测试卡。点击下方按钮，检查操作能否回到机器人并更新原卡片。",
     },
   ];
@@ -44,7 +55,7 @@ function view(item) {
     {
       tag: "markdown",
       content:
-        "仅发起人可以操作 · " + (done ? "本次测试已完成" : "30 分钟内有效"),
+        "仅发起人可以操作 · " + (done ? "已完成按钮检查" : "30 分钟内有效"),
     },
   );
   return card(
@@ -61,6 +72,58 @@ export class ConnectionCheck {
     this.started = now();
     this.scope = hash(engine.config.FEISHU_APP_ID || "playground").slice(0, 20);
     this.pending = null;
+    this.trials = new Map();
+  }
+  // A trial belongs to this process and a single card, not the union of all events.
+  progress() {
+    return Object.fromEntries(
+      [...this.trials].map(([name, row]) => [
+        name,
+        row.answered
+          ? "answered"
+          : row.expires <= now()
+            ? "expired"
+            : row.clicked
+              ? "clicked"
+              : "sent",
+      ]),
+    );
+  }
+  bind(input) {
+    const row = this.trials.get(kind(input));
+    if (
+      !row?.clicked ||
+      row.answered ||
+      row.expires <= now() ||
+      row.sid !== input.sid ||
+      row.owner !== input.speaker ||
+      (!input.dm && !input.mentioned) ||
+      input.source !== "chat" ||
+      !input.text ||
+      input.time < row.clicked - 1500
+    )
+      return;
+    input.trial = row.id;
+  }
+  answer(input, run) {
+    const row = this.trials.get(kind(input));
+    if (
+      !row?.clicked ||
+      row.answered ||
+      row.id !== input.trial ||
+      row.expires <= now() ||
+      row.owner !== run.speaker ||
+      row.sid !== run.sid ||
+      run.source !== "chat" ||
+      run.state !== "done" ||
+      !run.tokens ||
+      !run.answerIds?.length ||
+      run.keys.length !== 1 ||
+      run.keys[0] !== input.key
+    )
+      return;
+    if (run.answerIds.every((mid) => this.db.get("out", mid)?.sid === row.sid))
+      row.answered = now();
   }
   mark(key) {
     if (!Object.hasOwn(labels, key)) throw Error("未知检查项");
@@ -77,6 +140,7 @@ export class ConnectionCheck {
     return {
       mode: config.demo ? "demo" : "live",
       boot: this.started,
+      trials: this.progress(),
       identity: !config.demo && !!port.bot,
       connection: config.demo
         ? "demo"
@@ -142,6 +206,9 @@ export class ConnectionCheck {
     const row = {
       id: uid,
       chat: input.chat,
+      sid: input.sid,
+      root: input.root,
+      dm: input.dm,
       owner: input.speaker,
       scope: this.scope,
       expires: now() + duration,
@@ -153,6 +220,11 @@ export class ConnectionCheck {
       input.key,
     );
     this.db.put("probe", uid, row);
+    if (
+      (input.dm || input.mentioned) &&
+      this.e.config.ADMIN_IDS.includes(input.speaker)
+    )
+      this.trials.set(kind(input), row);
     return true;
   }
   async press({ ref, who, mid, chat }) {
@@ -173,6 +245,8 @@ export class ConnectionCheck {
     this.db.put("probe", row.id, row);
     this.mark("refresh");
     this.mark("check");
+    const trial = this.trials.get(kind(row));
+    if (trial?.id === row.id) trial.clicked = now();
     return true;
   }
 }

@@ -1,3 +1,4 @@
+import { liveDirectory } from "../src/settings.js";
 import { backup, DatabaseSync } from "node:sqlite";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -8,7 +9,7 @@ for (const f of [".env.local", ".env"])
   if (existsSync(f)) process.loadEnvFile(f);
 const name = process.argv.includes("--demo") ? "playground" : "live";
 const base = resolve(process.env.DATA_DIR || ".runtime");
-const from = join(base, name);
+const from = name === "live" ? liveDirectory(process.env) : join(base, name);
 const source = join(from, "state.sqlite");
 if (!existsSync(source)) throw Error("未找到状态库");
 const out = join(base, "backups", name + "-" + Date.now());

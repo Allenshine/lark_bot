@@ -2,13 +2,13 @@ const get = (id) => document.getElementById(id);
 const messages = {
   idle: [
     "连接你的飞书",
-    "在飞书里确认创建专用应用。完成授权后，本机将自动检查身份并连接。",
+    "请先把飞书切到个人账号，确认当前身份和应用归属，再生成二维码。授权后本机自动连接。",
     "等待开始",
   ],
   opening: ["正在生成确认页", "稍后会出现飞书官方链接。", "正在准备"],
   waiting: [
     "用飞书确认创建",
-    "用测试账号打开飞书，扫描右侧二维码。也可以点击下方按钮，在飞书官方页面核对应用和权限。",
+    "请用个人飞书扫码，核对当前身份和应用权限后再确认。也可以点击下方按钮打开飞书。",
     "等待本人确认",
   ],
   expired: ["确认链接已过期", "如果没有完成创建，可重新生成链接。", "已过期"],
@@ -64,7 +64,7 @@ const messages = {
   ],
   ready: [
     "包工头已连接",
-    "将机器人加入测试群，@ 它发送 /验收，点击「验证按钮回调」。再试试「10 秒后提醒我喝水」。\n此状态表示长连接和模型已就绪，群内事件送达还需实际发消息验证。",
+    "先私聊发送 /验收，点「验证按钮回调」，再问「7 加 8 是多少？」。\n在个人测试群重复一次，发消息时都要从菜单 @ 包工头。",
     "长连接已就绪",
   ],
   offline: [
@@ -82,7 +82,31 @@ const items = {
   reply: "正文送达",
   replyInThread: "话题回复",
 };
-function render({ phase, url, qr, expires, model, seen }) {
+function showTrials(trials) {
+  const list = get("steps");
+  get("trials").hidden = !trials;
+  list.replaceChildren();
+  if (!trials) return;
+  const names = { private: "私聊", group: "群内 @", topic: "话题内 @" };
+  const labels = {
+    sent: "已发卡，等待点击",
+    clicked: "已更新，等待提问",
+    answered: "已收到模型答复回执",
+    expired: "已过期，请重新验收",
+  };
+  for (const [key, name] of Object.entries(names)) {
+    const step = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = name;
+    const status = document.createElement("span");
+    status.textContent = labels[trials[key]] || "待发送 /验收";
+    if (trials[key] === "answered") step.className = "passed";
+    step.append(label, status);
+    list.append(step);
+  }
+}
+function render({ phase, url, qr, expires, model, seen, trials }) {
+  showTrials(trials);
   const evidence = get("evidence");
   if (evidence) {
     evidence.hidden = !Array.isArray(seen);
@@ -95,7 +119,7 @@ function render({ phase, url, qr, expires, model, seen }) {
         evidence.append(li);
       }
       const hint = document.createElement("li");
-      hint.textContent = "本次启动以来的全应用记录，可能来自不同对话。";
+      hint.textContent = "以上事件汇总自不同对话，仅用于排查。";
       evidence.append(hint);
     }
   }

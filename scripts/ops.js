@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { liveDirectory } from "../src/settings.js";
 import { clean } from "../src/store.js";
 
 for (const f of [".env.local", ".env"])
@@ -12,11 +13,7 @@ if (sid) q.set("sid", sid);
 
 async function request(route, body) {
   const headers = { "content-type": "application/json" };
-  const tokenFile = resolve(
-    process.env.DATA_DIR || ".runtime",
-    "live",
-    "control.key",
-  );
+  const tokenFile = resolve(liveDirectory(process.env), "control.key");
   let token = process.env.CONTROL_TOKEN;
   if (!token && existsSync(tokenFile))
     token = await readFile(tokenFile, "utf8");

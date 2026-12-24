@@ -214,6 +214,7 @@ test(
         .evaluate((e) => e.scrollWidth <= window.innerWidth),
     );
     state.phase = "ready";
+    state.trials = { private: "answered", group: "clicked", topic: "sent" };
     state.seen = [
       "mention",
       "card",
@@ -226,6 +227,9 @@ test(
     await page.reload();
     await page.getByText("长连接已就绪").waitFor();
     await page.getByText("✓ 按钮回调").waitFor();
+    await page.getByText("已收到模型答复回执").waitFor();
+    await page.getByText("已更新，等待提问").waitFor();
+    await page.getByText("已发卡，等待点击").waitFor();
     await page.getByText("待验证 · 话题回复").waitFor();
     assert.ok(!(await page.textContent("body")).includes("ou_hidden"));
     assert.ok(

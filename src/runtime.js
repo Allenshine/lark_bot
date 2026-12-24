@@ -497,7 +497,10 @@ export class Runtime {
           r.answer,
           "answer:" + (input.deliveryKey || input.key),
         );
-        if (r.tokens > 0 && r.answerIds.length) engine.checks.mark("model");
+        if (r.tokens > 0 && r.answerIds.length) {
+          engine.checks.mark("model");
+          engine.checks.answer(input, r);
+        }
       }
       db.transaction(() => {
         if (r.state === "done" && input.review)

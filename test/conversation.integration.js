@@ -273,3 +273,96 @@ test(
     );
   },
 );
+
+test(
+  "personal account checks private chat, group rich @ and a thread on independent cards",
+  { timeout: 120000 },
+  async (t) => {
+    const { say, event, db, posts, engine, edits } = await bot(t);
+    const send = "im.message.receive_v1",
+      pressed = "card.action.trigger";
+    const owner = "owner";
+    engine.config.ALLOWED_USERS = [owner];
+    const app = engine.config.FEISHU_APP_ID;
+    await event("im.chat.member.bot.added_v1", {
+      app_id: app,
+      chat_id: "studio",
+      operator_id: { open_id: owner },
+    });
+    assert.equal(posts.length, 1);
+    await say("@_bot /验收", { user: "unauthorized" });
+    assert.equal(posts.length, 1);
+    const flows = [
+      ["private", { chat: "private-chat", dm: true, mention: false }],
+      ["group", { chat: "studio" }],
+      ["topic", { chat: "studio", root: "photo", thread: "thread-x" }],
+    ];
+    for (const [kind, opts] of flows) {
+      const mid = "check-" + kind;
+      const input =
+        kind === "group"
+          ? message(
+              {
+                content: [
+                  [
+                    { tag: "at", user_id: "@_user_1", user_name: "包工头" },
+                    { tag: "text", text: " /验收" },
+                  ],
+                ],
+              },
+              { ...opts, mid, type: "post" },
+            )
+          : message(opts.dm ? "/验收" : "@_bot /验收", { ...opts, mid });
+      if (kind === "group") input.message.mentions[0].key = "@_user_1";
+      const from = posts.length;
+      await event(send, input);
+      await event(send, input);
+      assert.equal(posts.length, from + 1);
+      const probe = db.list("probe")[0];
+      assert.equal(posts.at(-1).mid, probe.mid);
+      assert.equal(probe.chat, opts.chat);
+      assert.equal(engine.checks.progress()[kind], "sent");
+      await event(pressed, click(probe, "connect-test", "guest"));
+      assert.equal(engine.checks.progress()[kind], "sent");
+      const n = edits.length;
+      await event(pressed, click(probe, "connect-test"));
+      await event(pressed, click(probe, "connect-test"));
+      assert.equal(edits.length, n + 1);
+      assert.ok(edits.at(-1).path.endsWith("/" + probe.mid));
+      assert.equal(engine.checks.progress()[kind], "clicked");
+      const question = message(
+        (opts.dm ? "" : "@_bot ") + "只回复数字，7 加 8 是多少？",
+        { ...opts, mid: "question-" + kind },
+      );
+      await event(send, question);
+      const records = posts.slice(from);
+      assert.deepEqual(
+        records.map((x) => x.type),
+        ["interactive", "interactive", "post"],
+      );
+      assert.equal(postSummary(records.at(-1).body).trim(), "15");
+      assert.ok(
+        records.every((x) =>
+          opts.root
+            ? x.thread && x.path.endsWith("/" + opts.root + "/reply")
+            : !x.thread && x.dest === opts.chat,
+        ),
+      );
+      assert.equal(engine.checks.progress()[kind], "answered");
+    }
+    assert.deepEqual(engine.checks.progress(), {
+      private: "answered",
+      group: "answered",
+      topic: "answered",
+    });
+    t.diagnostic(
+      JSON.stringify({
+        trials: engine.checks.progress(),
+        responses: posts
+          .filter((x) => x.type === "post")
+          .map((x) => postSummary(x.body).trim()),
+        edits: edits.length,
+      }),
+    );
+  },
+);

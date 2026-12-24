@@ -46,9 +46,17 @@ export function pairingPage({ initiate, getStatus, port = 4320 }) {
         return send(404);
       if (req.method === "POST") await initiate();
       else if (req.method !== "GET") return send(405);
-      const { phase, url, expires, model, seen } = await getStatus();
+      const { phase, url, expires, model, seen, trials } = await getStatus();
       const payload = { phase, model };
       if (Array.isArray(seen) && ["ready", "online", "model"].includes(phase)) {
+        if (trials)
+          payload.trials = Object.fromEntries(
+            ["group", "private", "topic"]
+              .filter((k) =>
+                ["sent", "clicked", "answered", "expired"].includes(trials[k]),
+              )
+              .map((k) => [k, trials[k]]),
+          );
         payload.seen = [
           "mention",
           "card",
