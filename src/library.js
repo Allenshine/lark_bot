@@ -44,6 +44,18 @@ export class Library {
       ...this.pinned(sid),
     ];
   }
+  directory(sid) {
+    const pages = this.db.rows(
+      "SELECT key,json_extract(body,'$.name') title,json_extract(body,'$.kind') kind FROM objects WHERE category='page' AND scope IN (?,'*') ORDER BY updated DESC LIMIT 30",
+      sid,
+    );
+    return [
+      ...pages,
+      ...this.pinned(sid)
+        .slice(0, 15)
+        .map((p) => ({ key: p.key, title: p.name, kind: p.kind })),
+    ];
+  }
   search(sid, query, limit = 6) {
     const local = this.index.query(sid, query, limit);
     return [...local, ...searchSnapshots(this.pinned(sid), query)]

@@ -6,6 +6,7 @@ import {
   exactCalculation,
   verifyCalculation,
 } from "./local-analysis.js";
+import { modelContext } from "./retrieval.js";
 import { inlineNotes, verifyDates } from "./minutes.js";
 import { smallLocalModel, relevantFunctions } from "./intent.js";
 import { readCompletion } from "./stream.js";
@@ -64,7 +65,7 @@ export class Models {
       local && smallLocalModel(request.model) && run.source === "chat"
         ? inlineNotes(messages)
         : null;
-    let analysis, calculation, timing;
+    let analysis, calculation, timing, manual;
     if (local) {
       request.temperature = 0;
       if (smallLocalModel(request.model)) {
@@ -124,14 +125,43 @@ export class Models {
           ["chat", "callback", "api", "dispatch"].includes(run.source) &&
           !run.story
         ) {
-          let details = {};
-          try {
-            details = JSON.parse(
-              request.messages[0].content.split("\n").at(-1),
+          const details = modelContext(messages);
+          const first = details.references?.[0];
+          if (
+            first?.source?.includes(".md#L") &&
+            /^[-*]?\s*`\/[a-z][\w-]*`/i.test(first.excerpt) &&
+            !first.excerpt.includes("\n") &&
+            first.excerpt.length <= 600 &&
+            run.title.includes(first.excerpt.split("`")[1]) &&
+            !/[<>!]/.test(first.excerpt) &&
+            run.source === "chat" &&
+            messages.at(-1)?.role === "user"
+          ) {
+            manual = first.excerpt.replace(/^[-*] /, "");
+          }
+          if (details.references?.length)
+            functions = functions.filter(
+              (f) =>
+                ![
+                  "search",
+                  "read_page",
+                  "search_project",
+                  "read_project",
+                ].includes(f.name),
             );
-          } catch {}
           const notes = JSON.stringify({
             summary: details.summary || undefined,
+            missing: details.missing,
+            ...(details.references?.length || details.missing
+              ? {
+                  scope: details.thread
+                    ? "话题"
+                    : details.personal
+                      ? "私聊"
+                      : "群聊",
+                  actor: details.actor,
+                }
+              : {}),
             knowledge: details.references?.length
               ? details.references
               : undefined,
@@ -139,11 +169,15 @@ export class Models {
           request.messages[0] = {
             role: "system",
             content:
-              "你是名为包工头的飞书助手，使用提问者的语言简洁回答。" +
+              "你是名为包工头的飞书软件助手，提供软件研发与日常协作支持。使用提问者的语言简洁回答。" +
               (/你.{0,3}(能做|会做|能干|有哪些功能|能帮|可以做)|你是谁/.test(
                 run.title,
               )
-                ? "介绍功能时只介绍问答、会议总结、图片阅读、延时提醒、投票和待办确认。可建议用户发送 /help。"
+                ? "可介绍问答、总结、图片阅读、提醒、投票、确认和知识检索。" +
+                  (details.projects?.length
+                    ? "项目检索可用，发 /project list 看范围。"
+                    : "") +
+                  "可建议用户发送 /help。"
                 : "") +
               (functions.length ||
               notes !== "{}" ||
@@ -153,6 +187,9 @@ export class Models {
               (functions.length ? "只调用完成请求所必需的工具。" : "") +
               (/摘要|总结|会议纪要|概括/.test(run.title)
                 ? "逐句提取每个人的姓名、行动与时间。每个人一行，保留约束，不新增原文以外的细节。"
+                : "") +
+              (details.references?.length
+                ? "优先依据检索原文回答，只使用与问题有关的信息。材料未提及时直接说明，不猜测。"
                 : "") +
               (notes !== "{}" ? "\n供参考的已有资料 " + notes : ""),
           };
@@ -228,6 +265,21 @@ export class Models {
           content: request.messages[0].content + extra,
         };
     }
+    if (local && smallLocalModel(request.model)) {
+      const source = modelContext(messages);
+      if (
+        source.references?.length &&
+        !request.messages[0].content.includes(source.references[0].source)
+      ) {
+        request.messages[0] = {
+          role: "system",
+          content:
+            request.messages[0].content +
+            "\n只作为参考的相关原文 " +
+            JSON.stringify(source.references),
+        };
+      }
+    }
     if (functions.length)
       request.tools = functions.map((f) => ({ type: "function", function: f }));
     if (run.effort !== "auto") request.reasoning_effort = run.effort;
@@ -290,7 +342,11 @@ export class Models {
         );
       const result = await readCompletion(
         res,
-        notesToCheck || analysis || timing || calculation !== undefined
+        manual ||
+          notesToCheck ||
+          analysis ||
+          timing ||
+          calculation !== undefined
           ? undefined
           : onText,
       );
@@ -298,21 +354,23 @@ export class Models {
       if (!message) throw Error("模型未返回消息");
       const usage = result.usage || {};
       return {
-        text: verifyTime(
-          timing,
-          verifyCalculation(
-            calculation,
-            checkedReport(
-              analysis,
-              verifyDates(
-                notesToCheck,
-                message.content || message.refusal || "",
+        text: manual
+          ? "手册原文\n" + manual
+          : verifyTime(
+              timing,
+              verifyCalculation(
+                calculation,
+                checkedReport(
+                  analysis,
+                  verifyDates(
+                    notesToCheck,
+                    message.content || message.refusal || "",
+                  ),
+                ),
+                step,
               ),
+              step,
             ),
-            step,
-          ),
-          step,
-        ),
         calls: (message.tool_calls || [])
           .map(decodeCall)
           .filter((call) => functions.some((x) => x.name === call.name)),

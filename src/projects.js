@@ -171,8 +171,66 @@ export class Projects {
               "i",
             ).test(entry.excerpt),
         ).length;
+        const command = query.match(/(?:^|[\s，。])\/[a-z][\w-]*/i)?.[0].trim();
+        const offset =
+          command && /\.mdx?$/.test(path)
+            ? entry.excerpt.split("\n").findIndex((s) =>
+                s
+                  .trim()
+                  .replace(/^[-*] /, "")
+                  .startsWith("`" + command + "`"),
+              )
+            : -1;
+        if (offset >= 0) {
+          entry.excerpt = entry.excerpt.split("\n")[offset];
+          entry.line += offset;
+        }
+        const symbols = keys.filter(
+          (k) =>
+            /^[a-z_]\w{2,}$/i.test(k) &&
+            !["js", "ts", "md", "src", "docs", "json"].includes(k),
+        );
+        let precision = 0;
+        if (symbols.length && offset < 0 && !/\.mdx?$/.test(path)) {
+          const lines = entry.excerpt.split("\n");
+          const ranked = lines
+            .map((line, index) => {
+              const names = symbols.filter((k) =>
+                new RegExp("\\b" + k + "\\b", "i").test(line),
+              );
+              const weight =
+                names.reduce(
+                  (n, k) => n + (k.includes("_") ? 50 : k.length),
+                  0,
+                ) +
+                (names.length > 1 ? 40 : 0) +
+                (names.some((k) =>
+                  new RegExp(
+                    "\\b(?:function|const|class|def|let|var|fn|type|func)\\s+" +
+                      k +
+                      "\\b",
+                    "i",
+                  ).test(line),
+                )
+                  ? 60
+                  : 0);
+              return { index, weight };
+            })
+            .sort((a, b) => b.weight - a.weight);
+          precision = ranked[0]?.weight || 0;
+          if (precision >= 30) {
+            const start = Math.max(0, ranked[0].index - 1);
+            entry.line += start;
+            entry.excerpt = lines.slice(start, start + 9).join("\n");
+          }
+        }
         const score =
-          row.score + (exact ? 48 : 0) + (strong ? 8 : 0) + declarations * 30;
+          precision +
+          (offset >= 0 ? 160 : 0) +
+          row.score +
+          (exact ? 48 : 0) +
+          (strong ? 8 : 0) +
+          declarations * 30;
         hits.push({
           ...entry,
           excerpt: clip(entry.excerpt, 1100),

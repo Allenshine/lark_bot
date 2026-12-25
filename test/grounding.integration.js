@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fixture } from "./fixtures.js";
+import { Models } from "../src/models.js";
+import { settings } from "../src/settings.js";
+
+test("real local inference across roles, isolated projects, topic follow-ups and private notes", async (t) => {
+  const local = settings(
+    {
+      LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+      LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+    },
+    true,
+  );
+  const model = new Models(local);
+  const { engine, db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: local.MODELS,
+  });
+  for (const [chat, minutes] of [
+    ["team", 47],
+    ["other", 83],
+  ]) {
+    engine.session({ sid: chat, chat });
+    const files = new Map([
+      [
+        "src/harvest.ts",
+        "// 采摘预约的最长保留时间（分钟）\nexport const harvestWindowMinutes = " +
+          minutes +
+          ";",
+      ],
+      [
+        "docs/fruit.md",
+        "## 果园入园指引\n果园入口在蓝桉街十六号。入园需要携带橙色手环。",
+      ],
+    ]);
+    engine.projects.install({
+      name: chat + "Garden",
+      description: "果园预约和入园规则",
+      files,
+      commit: (chat === "team" ? "a" : "b").repeat(40),
+      scopes: [chat + "/*"],
+    });
+  }
+  engine.library.save(
+    "team",
+    "owner",
+    "松林门店",
+    "松林门店的取件口令是海棠九号。",
+  );
+  const topic = { user: "guest", thread: "a", root: "a" };
+  for (const [q, o, expected, forbidden] of [
+    ["请查源码，harvestWindowMinutes 是多少？", { user: "guest" }, /47/, /83/],
+    ["请查源码，harvestWindowMinutes 是多少？", { chat: "other" }, /83/, /47/],
+    ["果园入口在哪？", topic, /蓝桉街/, /海棠/],
+    ["入园需要带什么？", topic, /橙色手环/, /海棠/],
+    ["松林门店的取件口令是什么？", { user: "guest" }, /海棠九号/, /橙色/],
+    [
+      "仓库里面 harvestWindowMinutes 是多少？",
+      { chat: "unrelated" },
+      /./,
+      /47|83|海棠|检索参考/,
+    ],
+  ]) {
+    await send(q, o);
+    const r = db.list("run")[0];
+    assert.equal(r.state, "done", r.error);
+    assert.ok(r.tokens > 0);
+    const body = r.answer.split("\n\n检索参考")[0];
+    t.diagnostic(
+      JSON.stringify({
+        scope: r.sid,
+        question: q,
+        body,
+        tokens: r.tokens,
+        sources: r.sources,
+      }),
+    );
+    assert.match(body, expected);
+    assert.doesNotMatch(body, forbidden);
+    if (o.chat !== "unrelated") assert.ok(r.sources.length > 0);
+  }
+});
