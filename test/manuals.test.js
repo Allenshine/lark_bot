@@ -262,3 +262,52 @@ test("manual catalog imports nested regular blobs from one Git tree without expa
   assert.equal(engine.library.read("private", row.page).version, 1);
   assert.equal(engine.library.read("private", row.page).text, text);
 });
+test("manual catalog finds a table row or section beyond the opening page and keeps literal anchors", async (t) => {
+  const { engine } = await fixture(t);
+  const lines = [
+    "---",
+    "name: ocean",
+    "description: Export and retry",
+    "---",
+    ...Array(55).fill("short placeholder"),
+    "| Action | Library |",
+    "| --- | --- |",
+    "| Read data | `read-kit` |",
+    "| Create formulas | `write-kit` |",
+    "## wave-reader - Table Extraction",
+    "Use a file.",
+    "## Other topics",
+    "Unrelated.",
+  ];
+  const book = engine.library.save(
+    "team",
+    "owner",
+    "Water",
+    lines.join("\n"),
+    "skill",
+  );
+  const { toolEvidence } = await import("../src/manual-passage.js");
+  const lookup = (q) => retrieve(engine, { sid: "team" }, q).references[0];
+  for (const [query, needle, token] of [
+    ["查手册，ocean 创建公式推荐用哪个库？", "| Create", "write-kit"],
+    ["查手册，ocean 提取表格推荐哪个工具？", "## wave", "wave-reader"],
+  ]) {
+    const ref = lookup(query);
+    assert.equal(ref.key, book.key);
+    assert.equal(
+      ref.source,
+      "Water v1 第" + (lines.findIndex((x) => x.startsWith(needle)) + 1) + "行",
+    );
+    assert.equal(toolEvidence(query, ref).token, token);
+    assert.doesNotMatch(ref.excerpt, /read-kit|Other topics|placeholder/);
+    assert.equal(toolEvidence("解释步骤", ref), undefined);
+    assert.equal(
+      toolEvidence(query, { ...ref, excerpt: "## evil - <tag>" }),
+      undefined,
+    );
+  }
+  assert.equal(
+    lookup("查手册，oceanside 提取表格推荐哪个工具？")?.focused,
+    undefined,
+  );
+});

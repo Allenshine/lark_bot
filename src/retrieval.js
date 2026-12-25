@@ -134,15 +134,20 @@ export function retrieve(engine, run, text) {
     const manual = relatedManual(engine, sid, books, inquiry);
     if (manual) {
       const group = manual.project ? code : knowledge;
-      const match = group.find(
-        (x) =>
-          x.project === manual.project &&
-          x.path === manual.path &&
-          x.key === manual.key &&
-          x.line === manual.line,
-      );
-      if (match) match.manualPurpose = manual.manualPurpose;
-      else group.unshift(manual);
+      if (manual.focused) {
+        code = manual.project ? [manual] : [];
+        knowledge = manual.project ? [] : [manual];
+      } else {
+        const match = group.find(
+          (x) =>
+            x.project === manual.project &&
+            x.path === manual.path &&
+            x.key === manual.key &&
+            x.line === manual.line,
+        );
+        if (match) match.manualPurpose = manual.manualPurpose;
+        else group.unshift(manual);
+      }
     }
   }
   const directNotes =
@@ -197,6 +202,7 @@ export function retrieve(engine, run, text) {
     source: location(h),
     key: h.key,
     manualPurpose: h.manualPurpose,
+    focused: h.focused,
     projectDescription:
       h.project && projects.length > 1
         ? about.get(h.project) || undefined

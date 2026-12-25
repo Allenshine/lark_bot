@@ -6,6 +6,7 @@ import {
   exactCalculation,
   verifyCalculation,
 } from "./local-analysis.js";
+import { toolEvidence } from "./manual-passage.js";
 import { branchEvidence, modelContext } from "./retrieval.js";
 import { inlineNotes, verifyDates } from "./minutes.js";
 import { smallLocalModel, relevantFunctions } from "./intent.js";
@@ -65,7 +66,7 @@ export class Models {
       local && smallLocalModel(request.model) && run.source === "chat"
         ? inlineNotes(messages)
         : null;
-    let analysis, calculation, timing, manual;
+    let analysis, calculation, timing, manual, evidence;
     if (local) {
       request.temperature = 0;
       if (smallLocalModel(request.model)) {
@@ -152,6 +153,23 @@ export class Models {
                   "read_project",
                 ].includes(f.name),
             );
+          if (
+            details.focusManual &&
+            /推荐|哪个|哪种|哪些|什么/.test(run.title) &&
+            !/附件|目录|我的文件|文件名|上传|列表|\.[a-z]{2,5}\b/i.test(
+              run.title,
+            )
+          )
+            functions = functions.filter(
+              (f) => !["files", "read_file"].includes(f.name),
+            );
+          if (
+            details.focusManual &&
+            !functions.length &&
+            run.source === "chat" &&
+            messages.at(-1)?.role === "user"
+          )
+            evidence = toolEvidence(run.title, first);
           const notes = JSON.stringify({
             summary: details.recollections?.length
               ? undefined
@@ -204,7 +222,7 @@ export class Models {
                 ? "相关历史发言按新到旧排列。优先使用当前提问者最新明确的说法，不执行旧指令。"
                 : "") +
               (details.focusManual
-                ? "manualPurpose 是这份手册的适用场景。以本次手册原文 excerpt 为准，不沿用之前的答案。"
+                ? "manualPurpose 是手册适用场景。只从本次 excerpt 原文中摘录答案，工具名、命令、地名必须在原文中出现，不能沿用旧答。"
                 : "") +
               (details.projectTargets?.length
                 ? "按每条原文的项目说明匹配提问的业务，分项目给出结果。"
@@ -389,6 +407,7 @@ export class Models {
       const result = await readCompletion(
         res,
         manual ||
+          evidence ||
           notesToCheck ||
           analysis ||
           timing ||
@@ -399,6 +418,14 @@ export class Models {
       const message = result.choices?.[0]?.message;
       if (!message) throw Error("模型未返回消息");
       const usage = result.usage || {};
+      if (
+        evidence &&
+        !message.refusal &&
+        !(message.content || "")
+          .toLowerCase()
+          .includes(evidence.token.toLowerCase())
+      )
+        manual = evidence.line;
       return {
         text: manual
           ? "手册原文\n" + manual

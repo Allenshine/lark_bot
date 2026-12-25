@@ -1,3 +1,4 @@
+import { manualPassage } from "./manual-passage.js";
 import { parse } from "yaml";
 import { clean, clip, hash } from "./store.js";
 import { location } from "./projects.js";
@@ -215,7 +216,13 @@ export function relatedManual(e, sid, rows, query) {
     (x) => x.length >= 2 && !["手册", "操作", "技能"].includes(x),
   );
   const score = ({ summary: { name, description } }) => {
-    if (name.length >= 2 && q.includes(name.toLowerCase())) return 1000;
+    if (
+      name.length >= 2 &&
+      (/^[a-z0-9_]+$/i.test(name)
+        ? new RegExp("\\b" + name + "\\b", "i").test(q)
+        : q.includes(name.toLowerCase()))
+    )
+      return 1000;
     const text = (name + " " + description).toLowerCase();
     return keys.reduce(
       (n, k) => n + (text.includes(k) ? Math.min(k.length, 6) : 0),
@@ -227,7 +234,30 @@ export function relatedManual(e, sid, rows, query) {
     .filter((x) => x.n >= 6)
     .sort((a, b) => b.n - a.n);
   if (!ranked.length || ranked[0].n === ranked[1]?.n) return;
-  const { row } = ranked[0];
+  const { row, n } = ranked[0];
+  if (n === 1000 && !/比较|分别|对比|总结|概述|全文|所有/.test(query)) {
+    const { ref, length } = row;
+    const lines = ref.project
+      ? e.projects
+          .file(sid, ref.project + "@" + ref.commit, ref.path)
+          .content.split("\n")
+      : e.library
+          .read(sid, ref.key, ref.version)
+          .text.split("\n")
+          .slice(ref.line - 1, ref.line - 1 + length);
+    const hit = manualPassage(lines, query, row.summary.name);
+    if (hit)
+      return {
+        ...ref,
+        line: ref.line + hit.line - 1,
+        excerpt: clip(
+          lines.slice(hit.line - 1, hit.line - 1 + hit.count).join("\n"),
+          1800,
+        ),
+        manualPurpose: row.summary.name,
+        focused: true,
+      };
+  }
   return {
     ...excerpt(e, sid, row, 1),
     manualPurpose: row.summary.description || row.summary.name,
