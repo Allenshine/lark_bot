@@ -1,3 +1,4 @@
+import { describeSession } from "./recall.js";
 import { projectCommand } from "./projects.js";
 import { prepareDispatch } from "./dispatch.js";
 import { readPortion } from "./file-text.js";
@@ -33,7 +34,7 @@ import { formatTime, wake } from "./jobs.js";
 const groups = [
   [
     "对话",
-    "/trace 最近记录 · /feedback 评价 · /clear 清空上下文 · /stop 中止 · /retry 重试 · /debug 诊断 · /summary 总结 · /name 会话名",
+    "/context 查看会话范围 · /trace 最近记录 · /feedback 评价 · /clear 清空上下文 · /stop 中止 · /retry 重试 · /debug 诊断 · /summary 总结 · /name 会话名",
   ],
   [
     "模型",
@@ -114,6 +115,8 @@ export async function command(e, m, s) {
   const save = (change) => e.update(sid, change);
   const hint = usage[cmd];
   switch (cmd) {
+    case "/context":
+      return reply(describeSession(e, m));
     case "/project":
       return reply(projectCommand(e.projects, sid, arg));
     case "/sop":

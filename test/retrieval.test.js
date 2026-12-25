@@ -82,3 +82,41 @@ test("match the declaration ahead of callers and locate documented slash command
     2,
   );
 });
+test("older chat requests are searchable only for the correct conversation, are reset by clear and cannot enter fresh triggers", async (t) => {
+  const { send, db, engine } = await fixture(t);
+  const topic = { root: "a", thread: "t" };
+  const history = Array.from({ length: 60 }, (_, i) => ({
+    role: "user",
+    content: JSON.stringify({
+      source: "chat",
+      speaker: "guest",
+      sent: i,
+      message: "m" + i,
+      request: "青藤项目资料 " + i,
+      attachments: [{ preview: "not for recall" }],
+    }),
+  }));
+  db.put("history", "team/a", history);
+  await send("ordinary chat", topic);
+  const { recall } = await import("../src/recall.js");
+  const run = { sid: "team/a", speaker: "guest", source: "chat" };
+  const query = "我之前说的青藤项目资料";
+  assert.match(recall(db, run, query)[0].text, /资料 59/);
+  assert.doesNotMatch(
+    JSON.stringify(db.get("recall", run.sid)),
+    /not for recall/,
+  );
+  assert.equal(recall(db, { ...run, speaker: "owner" }, query), undefined);
+  assert.equal(recall(db, { ...run, fresh: true }, query), undefined);
+  assert.equal(recall(db, { ...run, sid: "team/b" }, query), undefined);
+  assert.equal(recall(db, { ...run, sid: "team" }, query), undefined);
+  await send("/context", topic);
+  assert.match(
+    db.list("out", run.sid).find((x) => x.type === "post").text,
+    /早期发言索引/,
+  );
+  await send("/clear", topic);
+  assert.equal(db.get("summary", run.sid), null);
+  assert.equal(recall(db, run, query), undefined);
+  assert.equal(engine.hasContext(run.sid), false);
+});

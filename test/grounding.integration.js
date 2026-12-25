@@ -80,3 +80,53 @@ test("real local inference across roles, isolated projects, topic follow-ups and
     if (o.chat !== "unrelated") assert.ok(r.sources.length > 0);
   }
 });
+test("the compact model recalls different participants' decisions after seventy rounds", async (t) => {
+  const local = settings(
+    {
+      LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+      LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+    },
+    true,
+  );
+  const model = new Models(local);
+  const { engine, db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: local.MODELS,
+  });
+  engine.session({ sid: "team", chat: "team" });
+  const h = [];
+  for (let i = 0; i < 70; i++) {
+    h.push(
+      {
+        role: "user",
+        content: JSON.stringify({
+          source: "chat",
+          speaker: i === 1 ? "guest" : "owner",
+          sent: Date.now() - 1000 * (70 - i),
+          message: "m" + i,
+          request:
+            i === 0
+              ? "青藤项目的验收地点定在白鹭厅。"
+              : i === 1
+                ? "青藤项目的验收地点定在海鸥厅。"
+                : "编号 " + i + " 的例会已经结束。",
+        }),
+      },
+      { role: "assistant", content: "收到。" },
+    );
+  }
+  db.put("history", "team", h);
+  await send("你好");
+  assert.equal(db.get("history", "team").length, 48);
+  assert.ok(db.get("recall", "team").length);
+  for (const [user, expected, other] of [
+    ["owner", /白鹭厅/, /海鸥厅/],
+    ["guest", /海鸥厅/, /白鹭厅/],
+  ]) {
+    await send("我之前定的青藤项目验收地点是哪里？", { user });
+    const r = db.list("run")[0];
+    t.diagnostic(JSON.stringify({ user, answer: r.answer, tokens: r.tokens }));
+    assert.ok(r.tokens > 0);
+    assert.match(r.answer, expected);
+    assert.doesNotMatch(r.answer, other);
+  }
+});

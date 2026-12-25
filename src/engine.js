@@ -832,6 +832,7 @@ export class Engine {
       for (const group of [
         "history",
         "summary",
+        "recall",
         "lastRun",
         "lastCard",
         "forward",

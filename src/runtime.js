@@ -1,3 +1,4 @@
+import { compact, recall } from "./recall.js";
 import { retrieve, labelSources } from "./retrieval.js";
 import { supplements } from "./conversation-settings.js";
 import { withReceipts } from "./relay-context.js";
@@ -41,6 +42,7 @@ function context(engine, run, input) {
       source: run.source,
       actor: engine.admin(run.speaker) ? "管理员" : "普通成员",
       ...facts,
+      recollections: recall(engine.db, run, input.text || ""),
       summary: run.fresh ? "" : engine.db.get("summary", run.sid, ""),
     })
   );
@@ -178,16 +180,11 @@ function persist(engine, run, events) {
   const expired = [];
   while (lines.length > 2 && (length > 44000 || lines.length > 48)) {
     const row = lines.shift();
-    expired.push(row.role + " " + clip(row.content, 260));
+    expired.push(row);
     length -= row.content.length;
   }
   if (expired.length) {
-    const previous = db.get("summary", run.sid, "");
-    db.put(
-      "summary",
-      run.sid,
-      (previous + "\n" + expired.join("\n")).slice(-4200),
-    );
+    compact(db, run.sid, expired);
     db.log(run.sid, "history.compact", { count: expired.length }, run.id);
   }
   db.put("history", run.sid, lines);
