@@ -1,3 +1,4 @@
+import { projectCommand } from "./projects.js";
 import { prepareDispatch } from "./dispatch.js";
 import { readPortion } from "./file-text.js";
 import { account } from "./account.js";
@@ -48,7 +49,7 @@ const groups = [
   ],
   [
     "资料",
-    "/remember 标题 | 内容 · /search 关键词 · /wiki · /files · /skill · /history · /story 需求澄清 · /sop 手册审阅 · /source 外部资料",
+    "/project 项目资料 · /remember 标题 | 内容 · /search 关键词 · /wiki · /files · /skill · /history · /story 需求澄清 · /sop 手册审阅 · /source 外部资料",
   ],
   [
     "管理",
@@ -113,6 +114,8 @@ export async function command(e, m, s) {
   const save = (change) => e.update(sid, change);
   const hint = usage[cmd];
   switch (cmd) {
+    case "/project":
+      return reply(projectCommand(e.projects, sid, arg));
     case "/sop":
       return e.handbook.command(m, arg, reply);
     case "/source":

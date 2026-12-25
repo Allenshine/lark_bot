@@ -46,6 +46,21 @@ export function catalog(engine, run, signal, step, child = false) {
   add("read_page", "打开检索结果中的一条知识", { key: str }, ({ key }) =>
     library.read(sid, key),
   );
+  if (engine.projects?.list(sid).length) {
+    add(
+      "search_project",
+      "在本会话获准查阅的项目代码和手册中按关键词或标识符定位原文",
+      { query: str, project: str.optional() },
+      ({ query, project }) => engine.projects.search(sid, query, project),
+    );
+    add(
+      "read_project",
+      "按项目、检索结果中的路径和起始行读取已提交原文，只读",
+      { project: str, path: str, line: z.number().int().positive().optional() },
+      ({ project, path, line }) =>
+        engine.projects.read(sid, project, path, line),
+    );
+  }
   add("files", "列出会话工作目录中的附件和产物", {}, () => tools.list(sid));
   add(
     "read_file",

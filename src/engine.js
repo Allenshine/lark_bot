@@ -17,6 +17,7 @@ import { Rooms } from "./browser.js";
 import { Tools } from "./tools.js";
 import { Handbook } from "./handbook.js";
 import { Stories } from "./stories.js";
+import { Projects } from "./projects.js";
 import { Library } from "./library.js";
 import { Databases } from "./databases.js";
 import { ChatDirectory } from "./chat-directory.js";
@@ -38,6 +39,7 @@ export class Engine {
     this.tools = new Tools(config);
     this.rooms = new Rooms(config);
     this.library = new Library(db);
+    this.projects = new Projects(db);
     this.stories = new Stories(this);
     this.handbook = new Handbook(this);
     this.jobs = new Jobs(config, db, port, this.tools);

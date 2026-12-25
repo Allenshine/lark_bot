@@ -4,6 +4,8 @@ const hints = {
   history:
     /聊天记录|群聊|刚才|之前|上次|最近.{0,4}消息|前面|回顾|history|prior messages/i,
   search: /资料|知识|笔记|手册|查找|检索|搜[索一下]|知识库|search|look up/i,
+  search_project: /查代码|仓库|源码|项目文件|代码库|repo|source code/i,
+  read_project: /查代码|仓库|源码|项目文件|代码库|repo|source code/i,
   read_page: /知识|笔记|手册|文档|查阅|页面|page/i,
   files: /附件|文件|目录|表格|列表|csv|file|list/i,
   read_file: /附件|文件|表格|读取|csv|file|read/i,

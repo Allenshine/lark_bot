@@ -219,3 +219,17 @@
 管理员私聊中使用 `/prompt set 名称 | 协作指引` 保存指引，`/prompt list` 查看版本。在目标群发送 `/prompt bind 名称` 后，该群和话题从下轮起采用最新指引。`/prompt get` 查看绑定，`/prompt unbind` 解绑。指引独立于聊天历史，清空会话不会删除指引。请勿在指引中保存个人信息或密钥。
 
 在管理员私聊中用 `/source describe 编号 | 用途 | 使用提示` 更新资料用途。`/source refresh all` 批量刷新可同步的来源。如果某条失败，保留已有版本并继续刷新其余条目。
+## 按会话授权的项目代码与手册
+
+主机管理员从受信任的本地 Git 仓库导入指定的已提交目录或文件。使用 `/debug` 查看需要授权的会话 ID。单独授权群主流不包括话题，单独授权话题也不包括主流。仅在明确希望所有现有和未来话题均可读取时，给群 ID 加上 `/*`。下面使用示例 ID。
+
+```bash
+PROJECT_SCOPES='chat_a,chat_b/*,chat_c/root_id' PROJECT_DESCRIPTION='果园服务和采摘手册' PROJECT_REF=HEAD npm run project -- import orchard ./orchard src docs README.md
+npm run project -- remove orchard
+```
+
+重新导入同名项目会原子替换内容与授权名单。使用已核对的提交或分支，导入后不会自动跟随分支移动。上限为每次 3000 份文件、合计 16 MiB、单文件 256 KiB。仅收录支持的源码与文档类型，跳过软链接、隐藏目录、部分配置、凭据格式和超长行。导入前仍应人工检查资料范围，避免包含密钥、隐私或未授权代码。导入内容进入本地数据库。当前会话的所有获准成员与所选模型服务都可能接触相关片段。撤销授权后停止新检索，已发送消息、对话历史和备份不会被远程撤回。
+
+- `/project list` 查看版本与用途。
+- `/project search pickingDay` 查代码符号或中文关键词。结果含提交、路径、起始行与摘录。
+- `/project read orchard src/garden.ts 10` 从第 10 行开始读取。无法读取工作区改动和未导入文件。

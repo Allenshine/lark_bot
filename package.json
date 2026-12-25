@@ -16,6 +16,7 @@
     "worker": "node src/worker.js",
     "test:local": "node scripts/local-model.js",
     "ops": "node scripts/ops.js",
+    "project": "node scripts/project.js",
     "backup": "node scripts/backup.js",
     "setup": "node scripts/setup.js",
     "bot": "node scripts/bot.js",
