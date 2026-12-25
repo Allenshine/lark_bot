@@ -281,3 +281,80 @@ test(
     );
   },
 );
+test("scheduled cards keep isolated execution, original goal and payer across choices, confirmations and a different clicker", async (t) => {
+  const seen = [];
+  const { engine, config, db, dest, send } = await fixture(
+    t,
+    async ({ run, messages, functions }) => {
+      if (run.source === "cron") {
+        if (run.title === "pick goal")
+          return call("ask", {
+            question: "which day",
+            options: ["Friday", "Sunday"],
+          });
+        if (run.title === "confirm goal")
+          return call("confirm", { question: "ready?" });
+        return response("<quickreply>continue</quickreply>");
+      }
+      if (run.source === "callback") {
+        seen.push({
+          run: { ...run },
+          messages: JSON.stringify(messages),
+          input: JSON.parse(messages.at(-1).content),
+          tools: functions.map((f) => f.name),
+        });
+      }
+      return response("done");
+    },
+  );
+  await send("ordinary session hidden marker");
+  const before = db.get("history", "team");
+  const original = db.get("lastRun", "team");
+  config.personal.set("owner", "example");
+  for (const [title, kind, who, action] of [
+    ["pick goal", "choice", "owner", "vote:0"],
+    ["confirm goal", "ack", "owner", "ack"],
+    ["button goal", "quick", "guest", "vote:0"],
+  ]) {
+    const job = engine.jobs.create(dest, "cron", title, { cron: "0 9 * * *" });
+    job.quota = "personal";
+    engine.jobs.trigger(job);
+    await engine.drain();
+    const panel = db.list("panel").find((p) => p.kind === kind);
+    assert.ok(panel);
+    const task = db.list("run").find((r) => r.job === job.id);
+    assert.equal(task.payer, "owner");
+    engine.jobs.cancel("team", job.id, "owner", true);
+    assert.equal(await engine.click(click(panel, action, who)), true);
+    await engine.drain();
+    const { run, messages, input, tools } = seen.at(-1);
+    assert.equal(run.fresh, true);
+    assert.equal(run.job, job.id);
+    assert.equal(run.speaker, who);
+    assert.equal(run.payer, who === "owner" ? "owner" : "team");
+    assert.equal(input.routineGoal, who === "owner" ? title : undefined);
+    if (who === "owner") assert.equal(task.task, run.task);
+    assert.ok(!tools.includes("history"));
+    assert.doesNotMatch(messages, /ordinary session hidden marker/);
+    assert.deepEqual(db.get("history", "team"), before);
+    assert.equal(db.get("lastRun", "team"), original);
+  }
+  assert.equal(seen.length, 3);
+});
+test("a delayed continuation created during a fresh job cannot reopen the chat history", async (t) => {
+  const { engine, db, dest, send } = await fixture(t);
+  await send("ordinary note");
+  const before = db.get("history", dest.sid);
+  const j = engine.jobs.create(
+    { ...dest, fresh: true, quota: "team" },
+    "clock",
+    "return later",
+    { delay: "1h" },
+  );
+  assert.ok(j.fresh);
+  assert.equal(j.quota, "team");
+  engine.jobs.trigger(j, "", true);
+  await engine.drain();
+  assert.equal(db.list("run")[0].fresh, true);
+  assert.deepEqual(db.get("history", dest.sid), before);
+});

@@ -65,6 +65,7 @@ function prompt(input, files = [], notices) {
       source: input.source,
       sent: input.time,
       request: input.text,
+      routineGoal: input.goal,
       message: input.followup || input.mid,
       mentions: input.people,
       quotes: input.quotes,
@@ -118,7 +119,9 @@ function startRun(engine, input) {
     engine,
     session,
     input.speaker,
-    (input.provenance || input.source) === "cron" ? input.quota : undefined,
+    (input.provenance || input.source) === "cron" || (input.fresh && input.job)
+      ? input.quota
+      : undefined,
   );
   const { chat, root, sid, dm, speaker, people, source, depth } = input;
   return {
@@ -153,6 +156,8 @@ function startRun(engine, input) {
     quiet: engine.db.get("quiet", chat, false),
     fresh: input.fresh,
     job: input.job,
+    quota: input.quota,
+    goal: input.goal,
   };
 }
 function limit(engine, run) {
@@ -177,9 +182,6 @@ function limit(engine, run) {
       .reduce((n, v) => n + v.input + v.output, 0);
     if (used >= config.MONTHLY_LIMIT) throw Error("已达到本月的用量上限");
   }
-}
-function historyKey(run) {
-  return run.fresh ? run.sid + "/" + run.id : run.sid;
 }
 function persist(engine, run, events) {
   if (run.fresh) return;
@@ -583,7 +585,7 @@ export class Runtime {
           slot.history.push(user);
           slot.messages = [
             { role: "system", content: context(engine, r, input) },
-            ...db.get("history", historyKey(r), []),
+            ...(r.fresh ? [] : db.get("history", r.sid, [])),
             user,
           ];
           slot.checkpoint.save();

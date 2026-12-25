@@ -25,6 +25,8 @@ export function next(expression, zone, t = now()) {
 }
 export function wake(target, source, text, key = uid(), extra = {}) {
   const { sid, chat, root, speaker, dm } = target;
+  const prior = source === "callback" ? target.continuation : null;
+  const sameOwner = prior && prior.owner === speaker;
   return {
     sid,
     chat,
@@ -36,6 +38,15 @@ export function wake(target, source, text, key = uid(), extra = {}) {
     key: "wake:" + key,
     time: now(),
     task: target.task,
+    ...(prior
+      ? {
+          fresh: true,
+          job: prior.job,
+          ...(sameOwner
+            ? { task: prior.task, quota: prior.quota, goal: prior.goal }
+            : {}),
+        }
+      : {}),
     ...extra,
   };
 }
@@ -78,7 +89,8 @@ export class Jobs {
       active: true,
       errors: 0,
       seq: 0,
-      fresh: !!params.fresh,
+      fresh: !!params.fresh || !!target.fresh,
+      ...(target.fresh && target.quota ? { quota: target.quota } : {}),
     };
     if (kind === "clock") {
       if ((target.depth || 0) >= 5)

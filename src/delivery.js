@@ -7,6 +7,22 @@ import { executionKey, clean, uid, clip } from "./store.js";
 import { posts, nonce } from "./message.js";
 import { progress, ballot, modelPicker } from "./cards.js";
 
+function bindContinuation(target, panel) {
+  if (
+    target.fresh &&
+    target.job &&
+    ["choice", "quick", "ack", "mark"].includes(panel.kind)
+  ) {
+    panel.continuation = {
+      job: target.job,
+      task: target.task,
+      owner: target.speaker,
+      quota: target.quota,
+      goal: target.goal || target.title,
+    };
+  }
+  return panel;
+}
 export class Delivery {
   constructor(db, port, checks) {
     this.checks = checks;
@@ -88,7 +104,7 @@ export class Delivery {
           );
         continue;
       }
-      const panel = controls(target, part, step);
+      const panel = bindContinuation(target, controls(target, part, step));
       const old = this.db.get("panel", panel.id);
       if (old) {
         ids.push(old.mid);
@@ -107,6 +123,7 @@ export class Delivery {
     return ids;
   }
   async panel(target, panel, models) {
+    bindContinuation(target, panel);
     const render =
       panel.kind === "model" ? modelPicker(panel, models) : ballot(panel);
     panel.mid = await this.send(

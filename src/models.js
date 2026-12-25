@@ -226,6 +226,7 @@ export class Models {
               if (
                 v.request &&
                 !v.material &&
+                !v.routineGoal &&
                 !v.quotes?.length &&
                 !v.notices?.length &&
                 !v.attachments?.length
