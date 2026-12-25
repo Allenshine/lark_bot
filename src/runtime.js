@@ -59,6 +59,44 @@ function prompt(input, files = [], notices) {
     }),
   };
 }
+// Only reuse text already visible in this model conversation.
+function historyQuote(db, input, key) {
+  if (input.fresh || input.source !== "chat" || key === input.mid) return;
+  const row = db.get("incoming", key);
+  if (
+    row?.sid !== input.sid ||
+    row.chat !== input.chat ||
+    row.kind !== "text" ||
+    !row.text ||
+    row.followup
+  )
+    return;
+  const found = db.get("history", input.sid, []).some((line) => {
+    if (line.role !== "user") return false;
+    try {
+      const data = JSON.parse(line.content);
+      return (
+        data.source === "chat" &&
+        data.message === key &&
+        data.speaker === row.speaker &&
+        data.request === row.text
+      );
+    } catch {
+      return false;
+    }
+  });
+  if (found)
+    return [
+      {
+        mid: key,
+        sender: row.speaker,
+        text: clip(row.text, 2500),
+        time: row.time,
+        files: [],
+        history: true,
+      },
+    ];
+}
 function startRun(engine, input) {
   const session = engine.session(input);
   const { model, payer, effort } = selection(
@@ -230,7 +268,17 @@ export class Runtime {
     if (input.kind !== "merge_forward") ids.delete(input.mid);
     const quotes = [];
     for (const key of ids) {
-      const rows = await delivery.soft(input.sid, () => port.quote(key));
+      const rows = await delivery.soft(input.sid, async () => {
+        try {
+          return await port.quote(key);
+        } catch (error) {
+          if (error.feishuCode === 99991672) {
+            const prior = historyQuote(this.engine.db, input, key);
+            if (prior) return prior;
+          }
+          throw error;
+        }
+      });
       for (const entry of rows || []) {
         const proxy = this.engine.db.get("proxy", key);
         quotes.push({
@@ -240,6 +288,7 @@ export class Runtime {
           mid: entry.mid || key,
           root: key === input.root,
           authorIsBot: !proxy && !!entry.bot,
+          ...(entry.history ? { fromHistory: true } : {}),
           created: entry.time,
         });
         input.files = [...(input.files || []), ...entry.files];

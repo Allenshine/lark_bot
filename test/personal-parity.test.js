@@ -374,3 +374,34 @@ test("batch source sync isolates failures, applies hints without changing the co
   await send("/source remove " + j.id, opt);
   assert.equal(db.get("sourceNote", j.id), null);
 });
+test("a missing read scope can only reuse recent text from the same model conversation", async (t) => {
+  let quotes;
+  const { send, port, db } = await fixture(t, async ({ messages }) => {
+    quotes = JSON.parse(messages.at(-1).content).quotes;
+    return response("ok");
+  });
+  const api = new Feishu({}, async () =>
+    Response.json({ code: 99991672, msg: "missing scope" }, { status: 400 }),
+  );
+  api.token = "fake";
+  api.expiry = Date.now() + 60000;
+  port.quote = (key) => api.quote(key);
+  await send("original", { mid: "initial", user: "guest" });
+  await send("what?", { parent: "initial" });
+  assert.equal(quotes[0].text, "original");
+  assert.equal(quotes[0].fromHistory, true);
+  assert.equal(quotes[0].sender, "guest");
+  await send("what?", { parent: "initial", ...topic });
+  assert.deepEqual(quotes, []);
+  await send("what?", { parent: "initial", chat: "another" });
+  assert.deepEqual(quotes, []);
+  port.quote = async () => {
+    throw Object.assign(Error("unavailable"), { feishuCode: 230011 });
+  };
+  await send("what?", { parent: "initial" });
+  assert.deepEqual(quotes, []);
+  port.quote = (key) => api.quote(key);
+  db.put("history", "team", []);
+  await send("what?", { parent: "initial" });
+  assert.deepEqual(quotes, []);
+});

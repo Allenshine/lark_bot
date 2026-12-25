@@ -85,8 +85,8 @@ export class Feishu {
         await wait(450 * 2 ** attempt);
         continue;
       }
-      if (!res.ok || json.code)
-        throw Error(
+      if (!res.ok || json.code) {
+        const error = Error(
           "飞书 " +
             method +
             " " +
@@ -96,6 +96,9 @@ export class Feishu {
             ") " +
             clean(json.msg || "请求失败"),
         );
+        error.feishuCode = json.code;
+        throw error;
+      }
       return json.data ?? json;
     }
     throw Error("飞书服务暂不可用");

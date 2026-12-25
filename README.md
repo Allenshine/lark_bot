@@ -74,6 +74,8 @@ npm start
 | `im.message.reaction.created_v1`、`im.message.reaction.deleted_v1` | 表情事件，仅新增参与唤醒 |
 | `im.chat.member.bot.added_v1`、`im.chat.member.bot.deleted_v1` | 入群引导和退群清理 |
 
+按消息 ID 读取原文需要额外的 `im:message:readonly` 权限。扫码接入默认不申请。若飞书返回 `99991672`，机器人只能从当前对话仍保留的上下文中匹配已收到的用户文本，引用标记为 `fromHistory`，内容可能与编辑后的原文不同。未收到的消息、已清空的历史、其他话题、附件与合并转发不在匹配范围内。要引用这些内容，请直接提供材料，或在开放平台确认读取范围后单独授权。
+
 权限按实际启用的功能选取。先检查机器人发消息、接收私聊和群 @、更新和撤回自身消息、读群信息及成员、读写表情。附件需要资源权限，建群需要建群权限；订阅未 @ 机器人的群消息需要相应读取范围。文档工具需要应用对指定文档有读取或写入权限。只给测试所需权限。核对[官方 Node SDK](https://github.com/larksuite/node-sdk)、[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create)与[回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)。
 
 ## 日常使用
