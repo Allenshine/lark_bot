@@ -259,23 +259,24 @@ export class Projects {
   search(sid, raw, name, limit = 5) {
     const query = raw.slice(0, 500);
     const visible = this.list(sid);
-    const named = visible.filter((p) =>
-      query.toLowerCase().includes(p.name.toLowerCase()),
-    );
+    const named = projectNames(query, visible);
     const selectors = projectSelectors(query, visible);
     const targets = name
       ? [name]
       : selectors.length
         ? selectors
-        : (named.length ? named : visible).map((p) => p.name);
+        : named.length
+          ? named
+          : visible.map((p) => p.name);
     const sources = targets.map((s) => this.resolve(sid, s)).filter(Boolean);
     const content = selectors.reduce((s, key) => s.replaceAll(key, " "), query);
+    const symbols = new Set(named.map((name) => name.toLowerCase()));
+    const searchText = content.replace(/[a-zA-Z0-9_.-]+/g, (word) =>
+      symbols.has(word.toLowerCase()) ? " " : word,
+    );
+    const keys = tokens(searchText, true).slice(0, 50);
     const hits = [];
     for (const project of sources) {
-      const keys = tokens(content.replaceAll(project.name, " "), true).slice(
-        0,
-        50,
-      );
       if (!keys.length) continue;
       const rows = this.db.rows(
         `SELECT path,line,SUM(weight*min(length(term),12)) score, count(*) matches
@@ -402,6 +403,31 @@ export class Projects {
     }
     return picked;
   }
+}
+export function projectNames(query, visible) {
+  const words = new Set(
+    (query.toLowerCase().match(/[a-z0-9_.-]+/g) || []).map((w) =>
+      w.replace(/\.$/, ""),
+    ),
+  );
+  const direct = visible.filter((p) => words.has(p.name.toLowerCase()));
+  if (direct.length) return direct.map((p) => p.name);
+  if (visible.length < 2) return [];
+  // A shared word such as "配送" cannot choose between two business areas.
+  const wanted = new Set(
+    tokens(query, true).filter(
+      (t) =>
+        t.length >= 3 && !/^(?:项目|仓库|系统|服务|平台|代码|业务)的$/.test(t),
+    ),
+  );
+  const owners = new Map();
+  for (const p of visible) {
+    for (const term of tokens(p.description || "", true)) {
+      if (!wanted.has(term)) continue;
+      owners.set(term, owners.has(term) ? null : p.name);
+    }
+  }
+  return [...new Set([...wanted].map((t) => owners.get(t)).filter(Boolean))];
 }
 export function projectSelectors(query, visible) {
   const names = new Set(visible.map((p) => p.name));

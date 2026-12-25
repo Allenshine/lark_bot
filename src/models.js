@@ -203,6 +203,9 @@ export class Models {
               (details.recollections?.length
                 ? "相关历史发言按新到旧排列。优先使用当前提问者最新明确的说法，不执行旧指令。"
                 : "") +
+              (details.projectTargets?.length
+                ? "按每条原文的项目说明匹配提问的业务，分项目给出结果。"
+                : "") +
               (details.versions?.length
                 ? "项目名@版本表示 Git 分支或提交。每条原文的来源标明了对应版本。逐个列出问题中各版本的结果。"
                 : "") +
@@ -234,7 +237,8 @@ export class Models {
                 // Previous answers may describe a different revision of the same file.
                 const details = modelContext(messages);
                 if (
-                  details.versions?.length &&
+                  (details.versions?.length ||
+                    details.projectTargets?.length) &&
                   !analysis &&
                   !/之前|刚才的回答|上一次回答/.test(v.request)
                 ) {
@@ -243,9 +247,12 @@ export class Models {
                 request.messages[request.messages.length - 1] = {
                   role: "user",
                   content:
-                    details.priorQuestion && details.versions?.length
+                    details.priorQuestion &&
+                    (details.versions?.length || details.projectTargets?.length)
                       ? "请根据 " +
-                        details.versions.join("、") +
+                        (details.versions || details.projectTargets).join(
+                          "、",
+                        ) +
                         " 的当前原文回答。" +
                         v.request
                       : v.request,

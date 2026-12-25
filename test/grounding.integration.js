@@ -299,3 +299,57 @@ test("personal knowledge in a group topic stays on its approved revision and exp
   assert.equal(await send("/wiki unshare " + id + " team/one", dm), "command");
   await ask(guest, /没有匹配/, /海棠柜|山茶柜/);
 });
+test("same-session code questions use project descriptions, remember the selected business and clarify duplicate declarations", async (t) => {
+  const model = new Models(
+    settings(
+      {
+        LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+        LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+      },
+      true,
+    ),
+  );
+  const { engine, db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: model.config.MODELS,
+  });
+  engine.session({ sid: "team", chat: "team" });
+  for (const [name, description, value] of [
+    ["alpha", "北岸商场的配送时效和预约", 36],
+    ["beta", "南湖超市的配送时效和预约", 58],
+  ]) {
+    engine.projects.install({
+      name,
+      description,
+      scopes: ["team/*"],
+      commit: (value === 36 ? "b" : "c").repeat(40),
+      files: new Map([
+        ["src/ship.ts", "export const shippingMinutes = " + value + ";"],
+      ]),
+    });
+  }
+  const guest = { user: "guest", root: "a", thread: "a" };
+  for (const [q, answer, sources] of [
+    ["请查代码，北岸商场的 shippingMinutes 是多少？", /36/, ["alpha"]],
+    ["请查源码，南湖超市的 shippingMinutes 是多少？", /58/, ["beta"]],
+    ["那 shippingMinutes 是多少呢？", /58/, ["beta"]],
+    [
+      "请查代码，北岸商场和南湖超市的 shippingMinutes 各是多少？",
+      /北岸商场[^\n]*36[\s\S]*南湖超市[^\n]*58/,
+      ["alpha", "beta"],
+    ],
+    ["查下仓库 shippingMinutes 是多少？", /请在问题里指定项目名/, []],
+  ]) {
+    await send(q, guest);
+    const r = db.list("run")[0];
+    t.diagnostic(JSON.stringify({ q, answer: r.answer, sources: r.sources }));
+    assert.equal(r.state, "done", r.error);
+    assert.deepEqual(
+      r.sources.map((s) => s.split("@")[0]),
+      sources,
+    );
+    assert.match(r.answer, answer);
+    assert.equal(r.tokens > 0, !!sources.length);
+    if (sources.length === 1)
+      assert.doesNotMatch(r.answer, sources[0] === "alpha" ? /58/ : /36/);
+  }
+});

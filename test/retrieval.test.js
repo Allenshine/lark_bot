@@ -181,3 +181,41 @@ test("identifier substrings cannot enable attachment reads and conflicting code 
   );
   assert.equal(branchEvidence("其他条件", [ref]), undefined);
 });
+test("project descriptions discriminate shared names without leaking another speaker's prior choice", async (t) => {
+  const { engine, db } = await fixture(t);
+  engine.session({ sid: "team", chat: "team" });
+  for (const [name, description, code] of [
+    ["app", "蓝鸟零售的配送规则", 1],
+    ["api", "星岛网店的配送规则", 2],
+  ]) {
+    engine.projects.install({
+      name,
+      scopes: ["team"],
+      description,
+      commit: "a".repeat(40),
+      files: new Map([["index.ts", "const applyCap = " + code + ";"]]),
+    });
+  }
+  const run = { sid: "team", speaker: "owner", source: "chat" };
+  const ask = (q) => retrieve(engine, run, q);
+  assert.match(ask("配送规则 applyCap 是多少？").lookupIssue, /指定项目名/);
+  assert.match(ask("星岛网店的 applyCap 是多少？").references[0].excerpt, /2;/);
+  assert.match(ask("app 的 applyCap 是多少？").references[0].excerpt, /1;/);
+  db.put("history", "team", [
+    {
+      role: "user",
+      content: JSON.stringify({
+        source: "chat",
+        speaker: "guest",
+        request: "星岛网店的 applyCap 是多少？",
+      }),
+    },
+  ]);
+  assert.match(ask("那 applyCap 呢？").lookupIssue, /指定项目名/);
+  assert.match(
+    retrieve(engine, { ...run, speaker: "guest" }, "那 applyCap 呢？")
+      .references[0].excerpt,
+    /2;/,
+  );
+  assert.deepEqual(ask("那 applyCap 呢？").references, []);
+});

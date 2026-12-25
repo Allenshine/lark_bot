@@ -246,7 +246,7 @@ npm run project -- remove orchard
 - `/project search orchard@release pickingDay` 或直接问「orchard@release 的 pickingDay 是多少？」。也可使用至少 8 位的唯一提交前缀。同一人在当前会话中连续简短追问时可沿用最近明确指定的版本。一次提问最多对比四个版本，建议写全每个项目和版本名。
 - `/project read orchard@main~1 src/garden.ts` 读取上一代已导入版本。
 - `/project diff orchard release main src/garden.ts` 对比两边均可读的同一路径。
-- `/project search pickingDay` 查代码符号或中文关键词。结果含提交、路径、起始行与摘录。
+- `/project search pickingDay` 查代码符号或中文关键词。多个项目有同名定义时，可以指定项目名，或使用导入时 `PROJECT_DESCRIPTION` 中能区分这些项目的业务词。明确询问不同项目时，会分别检索各自的原文。结果含提交、路径、起始行与摘录。
 - `/project read orchard src/garden.ts 10` 从第 10 行开始读取。无法读取工作区改动和未导入文件。
 ### 可选的本地分支自动同步
 

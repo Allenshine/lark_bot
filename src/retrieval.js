@@ -1,13 +1,13 @@
 import { clip } from "./store.js";
-import { location, projectSelectors } from "./projects.js";
+import { location, projectSelectors, projectNames } from "./projects.js";
 
 const asksCode =
-  /源码|代码库|仓库|代码中|代码里|函数|实现位置|\b(?:repo|source code)\b/i;
+  /源码|代码库|仓库|代码中|代码里|查代码|函数|实现位置|\b(?:repo|source code)\b/i;
 const asksNotes = /资料|知识库|手册|笔记|指引|文档/;
 const relative =
   /^(?:那|这个|这些|它|该|再|接着|刚才|上面|这里|还有|具体|为什么|然后|前面|同样|继续|what about|and )/i;
 
-function previousQuestion(engine, run) {
+function previousQuestion(engine, run, projects) {
   if (run.fresh) return "";
   let recent = "";
   for (const line of engine.db
@@ -24,7 +24,7 @@ function previousQuestion(engine, run) {
       ) {
         const q = clip(item.request, 180);
         if (!recent) recent = q;
-        if (q.includes("@")) return q;
+        if (q.includes("@") || projectNames(q, projects).length) return q;
         if (!relative.test(q)) break;
       }
     } catch {}
@@ -63,35 +63,41 @@ export function retrieve(engine, run, text) {
   const requested = projectSelectors(inquiry, projects);
   const before =
     relative.test(inquiry) && inquiry.length <= 60
-      ? previousQuestion(engine, run)
+      ? previousQuestion(engine, run, projects)
       : "";
+  const named = projectNames(inquiry, projects);
   const inherited =
-    before &&
-    !requested.length &&
-    !projects.some((p) => inquiry.includes(p.name))
+    before && !requested.length && !named.length
       ? projectSelectors(before, projects)
       : [];
   const selected = requested.length ? requested : inherited;
+  const targets = selected.length
+    ? selected
+    : named.length
+      ? named
+      : before
+        ? projectNames(before, projects)
+        : [];
   if (selected.some((ref) => !engine.projects.resolve(sid, ref)))
     return {
       lookupIssue:
         "当前会话无法确定该项目版本，请使用 /project history 项目名 查看已授权的版本。",
       references: [],
     };
-  if (selected.length > 4)
+  if (targets.length > 4)
     return { lookupIssue: "一次最多对比四个项目版本。", references: [] };
   const find = (q) => {
-    if (!selected.length)
-      return [engine.library.search(sid, q, 3), projectResults(engine, run, q)];
-    const groups = selected.map((selector) =>
+    const pages = selected.length ? [] : engine.library.search(sid, q, 3);
+    if (!targets.length) return [pages, projectResults(engine, run, q)];
+    const groups = targets.map((selector) =>
       projectResults(engine, run, q, selector).map((row) => ({
         ...row,
-        selector,
+        selector: selector.includes("@") ? selector : undefined,
       })),
     );
-    if (groups.some((group) => !group.length)) return [[], []];
+    if (groups.some((group) => !group.length)) return [pages, []];
     return [
-      [],
+      pages,
       [0, 1, 2].flatMap((i) => groups.map((group) => group[i]).filter(Boolean)),
     ];
   };
@@ -129,17 +135,56 @@ export function retrieve(engine, run, text) {
         references: [],
       };
   }
-  const primary = asksCode.test(inquiry) ? code : knowledge;
+  const codeFirst =
+    asksCode.test(inquiry) ||
+    (!!targets.length && !directNotes && !!code.length);
+  const about = new Map(projects.map((p) => [p.name, p.description]));
+  if (
+    !targets.length &&
+    !directNotes &&
+    (codeFirst || !knowledge.length) &&
+    !/比较|分别|多个|哪些|所有|各自|各是|对比|跨仓/.test(inquiry)
+  ) {
+    const definitions = new Map();
+    for (const row of code) {
+      for (const match of row.excerpt.matchAll(
+        /\b(?:const|let|var|class|func|function|def|fn|type)\s+([a-zA-Z_]\w{2,})\b/g,
+      )) {
+        if (!new RegExp("\\b" + match[1] + "\\b").test(inquiry)) continue;
+        if (!definitions.has(match[1])) definitions.set(match[1], new Set());
+        definitions.get(match[1]).add(row.project);
+      }
+    }
+    for (const [symbol, names] of definitions) {
+      if (names.size > 1)
+        return {
+          lookupIssue:
+            "多个授权项目都定义了 " +
+            symbol +
+            "，请在问题里指定项目名。\n" +
+            [...names].map((n) => n + " " + (about.get(n) || "")).join("\n"),
+          references: [],
+        };
+    }
+  }
+  const primary = codeFirst ? code : knowledge;
   const secondary = primary === code ? knowledge : code;
   const hits = [...primary, ...secondary].slice(0, 4);
   const references = hits.map((h) => ({
     source: location(h),
     key: h.key,
+    projectDescription:
+      h.project && projects.length > 1
+        ? about.get(h.project) || undefined
+        : undefined,
     excerpt: h.excerpt,
   }));
   return {
     versions: selected.length ? selected : undefined,
-    priorQuestion: selected.length && before ? before : undefined,
+    projectTargets:
+      !selected.length && targets.length && code.length ? targets : undefined,
+    priorQuestion:
+      targets.length && before && !named.length ? before : undefined,
     projects: projects.length ? projects : undefined,
     pages: index.length ? index : undefined,
     references,
