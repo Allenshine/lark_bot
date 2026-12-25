@@ -161,8 +161,10 @@ test("project versions use committed local refs, collapse shared ancestors, and 
     assert.match(ctx.references[0].excerpt, /11;/);
     assert.doesNotMatch(JSON.stringify(ctx.references), /24;/);
   }
+  await send("那 orchard@main 呢？", o);
+  assert.match(turns.at(-1).references[0].excerpt, /24;/);
   await send("查询 orchard@invalid 的 pickingDay", o);
-  assert.equal(turns.length, 2);
+  assert.equal(turns.length, 3);
   assert.match(db.list("run")[0].answer, /无法确定/);
   p.install({ ...data, revisions: data.revisions.slice(0, 1) });
   assert.throws(() => query("read orchard@release fruit.js"));

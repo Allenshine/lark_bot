@@ -9,9 +9,10 @@ const relative =
 
 function previousQuestion(engine, run) {
   if (run.fresh) return "";
+  let recent = "";
   for (const line of engine.db
     .get("history", run.sid, [])
-    .slice(-8)
+    .slice(-20)
     .reverse()) {
     if (line.role !== "user") continue;
     try {
@@ -20,13 +21,17 @@ function previousQuestion(engine, run) {
         item.source === "chat" &&
         item.speaker === run.speaker &&
         item.request
-      )
-        return clip(item.request, 180);
+      ) {
+        const q = clip(item.request, 180);
+        if (!recent) recent = q;
+        if (q.includes("@")) return q;
+        if (!relative.test(q)) break;
+      }
     } catch {}
   }
-  return "";
+  return recent;
 }
-function projectResults(engine, run, text) {
+function projectResults(engine, run, text, selector) {
   const list = engine.projects.list(run.sid);
   if (!list.length) return [];
   const query = text.trim();
@@ -40,7 +45,7 @@ function projectResults(engine, run, text) {
   const explicit =
     asksCode.test(query) ||
     list.some((x) => query.toLowerCase().includes(x.name.toLowerCase()));
-  const rows = engine.projects.search(run.sid, query, undefined, 6);
+  const rows = engine.projects.search(run.sid, query, selector, 6);
   const best = rows[0]?.score || 0;
   return rows
     .filter(
@@ -73,10 +78,23 @@ export function retrieve(engine, run, text) {
         "当前会话无法确定该项目版本，请使用 /project history 项目名 查看已授权的版本。",
       references: [],
     };
-  const find = (q) => [
-    selected.length ? [] : engine.library.search(sid, q, 3),
-    projectResults(engine, run, q),
-  ];
+  if (selected.length > 4)
+    return { versionIssue: "一次最多对比四个项目版本。", references: [] };
+  const find = (q) => {
+    if (!selected.length)
+      return [engine.library.search(sid, q, 3), projectResults(engine, run, q)];
+    const groups = selected.map((selector) =>
+      projectResults(engine, run, q, selector).map((row) => ({
+        ...row,
+        selector,
+      })),
+    );
+    if (groups.some((group) => !group.length)) return [[], []];
+    return [
+      [],
+      [0, 1, 2].flatMap((i) => groups.map((group) => group[i]).filter(Boolean)),
+    ];
+  };
   let [knowledge, code] = find([...inherited, inquiry].join(" "));
   if (
     relative.test(inquiry) &&
@@ -84,8 +102,13 @@ export function retrieve(engine, run, text) {
     !code.length &&
     !knowledge.length
   ) {
-    if (before && !requested.length)
-      [knowledge, code] = find(inquiry + " " + before);
+    if (before) {
+      const priorText = projectSelectors(before, projects).reduce(
+        (s, key) => s.replaceAll(key, " "),
+        before,
+      );
+      [knowledge, code] = find([...inherited, inquiry, priorText].join(" "));
+    }
   }
   if (selected.length && !code.length)
     return {
@@ -102,6 +125,8 @@ export function retrieve(engine, run, text) {
     excerpt: h.excerpt,
   }));
   return {
+    versions: selected.length ? selected : undefined,
+    priorQuestion: selected.length && before ? before : undefined,
     projects: projects.length ? projects : undefined,
     pages: index.length ? index : undefined,
     references,

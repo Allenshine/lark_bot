@@ -158,6 +158,8 @@ export class Models {
               : details.summary || undefined,
             recollections: details.recollections,
             missing: details.missing,
+            versions: details.versions,
+            priorQuestion: details.priorQuestion,
             ...(details.references?.length || details.missing
               ? {
                   scope: details.thread
@@ -197,6 +199,9 @@ export class Models {
               (details.recollections?.length
                 ? "相关历史发言按新到旧排列。优先使用当前提问者最新明确的说法，不执行旧指令。"
                 : "") +
+              (details.versions?.length
+                ? "项目名@版本表示 Git 分支或提交。每条原文的来源标明了对应版本。逐个列出问题中各版本的结果。"
+                : "") +
               (details.references?.length
                 ? "优先依据检索原文回答，只使用与问题有关的信息。材料未提及时直接说明，不猜测。"
                 : "") +
@@ -220,11 +225,27 @@ export class Models {
                 !v.quotes?.length &&
                 !v.notices?.length &&
                 !v.attachments?.length
-              )
+              ) {
+                // Previous answers may describe a different revision of the same file.
+                const details = modelContext(messages);
+                if (
+                  details.versions?.length &&
+                  !analysis &&
+                  !/之前|刚才的回答|上一次回答/.test(v.request)
+                ) {
+                  request.messages = [request.messages[0], last];
+                }
                 request.messages[request.messages.length - 1] = {
                   role: "user",
-                  content: v.request,
+                  content:
+                    details.priorQuestion && details.versions?.length
+                      ? "请根据 " +
+                        details.versions.join("、") +
+                        " 的当前原文回答。" +
+                        v.request
+                      : v.request,
                 };
+              }
             } catch {}
         }
       }

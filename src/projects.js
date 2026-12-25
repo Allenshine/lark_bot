@@ -405,14 +405,22 @@ export function projectSelectors(query, visible) {
           /(?<![a-zA-Z0-9_.-])([a-zA-Z0-9][\w.-]{0,63})@([\w./~-]+)/g,
         ),
       ]
-        .filter((m) => names.has(m[1]))
+        .filter(
+          (m) =>
+            names.has(m[1]) ||
+            (!m[2].includes(".") &&
+              /查|版本|分支|提交|源码|仓库|项目|代码|branch|repo|commit/i.test(
+                query,
+              )),
+        )
         .map((m) => m[0].replace(/\.$/, "")),
     ),
   ];
 }
 export function location(row) {
   return row.project
-    ? row.project +
+    ? (row.selector ? row.selector + " · " : "") +
+        row.project +
         "@" +
         row.commit.slice(0, 8) +
         " " +

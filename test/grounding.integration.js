@@ -130,3 +130,65 @@ test("the compact model recalls different participants' decisions after seventy 
     assert.doesNotMatch(r.answer, other);
   }
 });
+test("live model keeps the same revision across follow-ups and switches versions on request", async (t) => {
+  const local = settings(
+    {
+      LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+      LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+    },
+    true,
+  );
+  const model = new Models(local);
+  const { engine, db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: local.MODELS,
+  });
+  engine.session({ sid: "team", chat: "team" });
+  engine.projects.install({
+    name: "orchard",
+    scopes: ["team/*"],
+    revisions: ["main", "main~1", "release"].map((ref, i) => ({
+      commit: ["a", "b", "c"][i].repeat(40),
+      refs: [ref],
+      files: new Map([
+        ["fruit.js", "export const pickingDay = " + [27, 24, 11][i] + ";"],
+      ]),
+    })),
+  });
+  const guest = { user: "guest", thread: "a", root: "a" };
+  for (const [question, expected, forbidden] of [
+    ["请查 orchard@release 的 pickingDay 是多少？", /11/, /27|24/],
+    ["那 pickingDay 呢？", /11/, /27|24/],
+    ["那再查一下 pickingDay 呢？", /11/, /27|24/],
+    ["请查 orchard@main 的 pickingDay 是多少？", /27/, /11|24/],
+    ["请查 orchard@main~1 的 pickingDay 是多少？", /24/, /11|27/],
+    [
+      "请查 orchard@main 和 orchard@release 的 pickingDay 各是多少？",
+      /main[^\n]*27[\s\S]*release[^\n]*11/,
+      /24/,
+    ],
+  ]) {
+    await send(question, guest);
+    const result = db.list("run")[0];
+    t.diagnostic(
+      JSON.stringify({
+        question,
+        answer: result.answer,
+        sources: result.sources,
+      }),
+    );
+    assert.equal(result.state, "done");
+    assert.ok(result.tokens > 0);
+    assert.match(result.answer, expected);
+    assert.doesNotMatch(result.answer, forbidden);
+  }
+  for (const [question, opts] of [
+    ["请查 orchard@dev 的 pickingDay 是多少？", guest],
+    ["请查 orchard@release 的 pickingDay 是多少？", { chat: "unrelated" }],
+  ]) {
+    await send(question, opts);
+    const result = db.list("run")[0];
+    assert.match(result.answer, /无法确定/);
+    assert.equal(result.tokens, 0);
+    assert.deepEqual(result.sources, []);
+  }
+});

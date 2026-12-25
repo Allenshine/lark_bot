@@ -235,7 +235,7 @@ npm run project -- remove orchard
 
 - `/project list` 查看版本与用途。
 - `/project history orchard` 查看可读提交以及分支别名。
-- `/project search orchard@release pickingDay` 或直接问「orchard@release 的 pickingDay 是多少？」。也可使用至少 8 位的唯一提交前缀。
+- `/project search orchard@release pickingDay` 或直接问「orchard@release 的 pickingDay 是多少？」。也可使用至少 8 位的唯一提交前缀。同一人在当前会话中连续简短追问时可沿用最近明确指定的版本。一次提问最多对比四个版本，建议写全每个项目和版本名。
 - `/project read orchard@main~1 src/garden.ts` 读取上一代已导入版本。
 - `/project diff orchard release main src/garden.ts` 对比两边均可读的同一路径。
 - `/project search pickingDay` 查代码符号或中文关键词。结果含提交、路径、起始行与摘录。
