@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fixture, response } from "./fixtures.js";
+import { fixture, response, message, click } from "./fixtures.js";
 import { advance } from "../src/routines.js";
 import { postSummary } from "../src/typography.js";
 const dm = { chat: "direct", dm: true };
@@ -130,3 +130,70 @@ test("a named instruction updates all bound chats and their topics, survives cle
   await send("hello", { chat: "project" });
   assert.match(system.at(-1), /时间按小时/);
 });
+test(
+  "independent routines do not absorb user follow-ups, block the main channel or replace its card",
+  { timeout: 6000 },
+  async (t) => {
+    const waiting = Promise.withResolvers(),
+      started = Promise.withResolvers(),
+      main = Promise.withResolvers();
+    t.after(() => waiting.resolve());
+    const { engine, db, send } = await fixture(
+      t,
+      async ({ run, messages, functions, signal }) => {
+        if (run.fresh) {
+          started.resolve({ run, messages, functions });
+          await Promise.race([
+            waiting.promise,
+            new Promise((resolve) =>
+              signal.addEventListener("abort", resolve, { once: true }),
+            ),
+          ]);
+          signal.throwIfAborted();
+        } else if (run.title === "live question") main.resolve(run);
+        return response("ok");
+      },
+    );
+    await send("private conversation");
+    const job = engine.jobs.create(
+      { sid: "team", chat: "team", speaker: "owner" },
+      "cron",
+      "independent task",
+      { cron: "0 9 * * *", fresh: true },
+    );
+    engine.jobs.trigger(job, "", false);
+    engine.pump();
+    const task = await started.promise;
+    try {
+      assert.doesNotMatch(
+        JSON.stringify(task.messages),
+        /private conversation/,
+      );
+      assert.equal(
+        task.functions.some((f) => f.name === "history"),
+        false,
+      );
+      await engine.message(message("live question"));
+      const normal = await main.promise;
+      assert.equal(engine.runtime.running.size >= 1, true);
+      assert.equal(task.run.keys.length, 1);
+      assert.notEqual(normal.mid, task.run.mid);
+      assert.equal(db.get("lastCard", "team"), normal.mid);
+      assert.equal(db.get("lastRun", "team"), normal.id);
+      assert.equal(await engine.click(click(task.run, "stop")), true);
+      await engine.drain();
+      assert.equal(db.get("run", task.run.id).state, "stopped");
+      assert.equal(db.get("run", normal.id).state, "done");
+      assert.doesNotMatch(
+        JSON.stringify(db.get("history", "team")),
+        /independent task/,
+      );
+      assert.equal(db.list("executionLane", "team").length, 1);
+      await send("/clear");
+      assert.equal(db.list("executionLane", "team").length, 0);
+      assert.equal(db.get("job", job.id).active, true);
+    } finally {
+      waiting.resolve();
+    }
+  },
+);

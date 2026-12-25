@@ -8,7 +8,7 @@ import { changeView } from "./run-card.js";
 import { updateAccount } from "./account.js";
 import { recordRating } from "./feedback.js";
 import { ConnectionCheck } from "./connection-check.js";
-import { address, clean, clip, id, now, uid } from "./store.js";
+import { executionKey, address, clean, clip, id, now, uid } from "./store.js";
 import { allow, inbound } from "./message.js";
 import { Cluster } from "./cluster.js";
 import { Models } from "./models.js";
@@ -166,7 +166,8 @@ export class Engine {
     if (this.stopped) return;
     for (const input of this.db.pending()) {
       if (this.pending.size >= this.config.WORKERS) break;
-      if (this.pending.has(input.sid) || this.clearing.has(input.sid)) continue;
+      const lane = executionKey(input);
+      if (this.pending.has(lane) || this.clearing.has(input.sid)) continue;
       if (
         this.models.held(input.chat) &&
         this.allowed(input.speaker, input.chat) &&
@@ -197,11 +198,11 @@ export class Engine {
           this.db.finish([input.key], "failed");
         })
         .finally(() => {
-          this.pending.delete(input.sid);
+          this.pending.delete(lane);
           if (input.dispatch) reconcileDispatch(this);
           this.pump();
         });
-      this.pending.set(input.sid, task);
+      this.pending.set(lane, task);
     }
   }
   async drain() {
@@ -220,7 +221,10 @@ export class Engine {
       )
         continue;
       const m = JSON.parse(row.body);
-      const run = this.db.get("run", this.db.get("lastRun", m.sid, ""));
+      const run = this.db.get(
+        "run",
+        this.db.get("lastRun", executionKey(m), ""),
+      );
       if (
         run?.keys?.[0] === row.key &&
         restoreInterrupted(this.db, run, row.attempts)
@@ -666,14 +670,14 @@ export class Engine {
       if (
         r.chat !== chat ||
         r.mid !== mid ||
-        r.id !== db.get("lastRun", r.sid) ||
+        r.id !== db.get("lastRun", executionKey(r)) ||
         (r.speaker !== who && !this.admin(who))
       )
         return false;
       if (key === "main" && r.state === "running")
-        return this.runtime.stopMain(r.sid);
+        return this.runtime.stopMain(executionKey(r));
       if (["stop", "children"].includes(key) && r.state === "running")
-        return this.runtime.interrupt(r.sid, key === "children");
+        return this.runtime.interrupt(executionKey(r), key === "children");
       if (key === "resume" && ["failed", "stopped"].includes(r.state))
         return this.retry(r);
       return changeView(this, r, who, key);
@@ -784,11 +788,14 @@ export class Engine {
     clearTimeout(this.emoji.get(sid)?.timer);
     this.emoji.delete(sid);
     try {
-      const active = this.pending.get(sid);
-      if (active) {
-        this.runtime.interrupt(sid);
-        await active;
+      const active = [];
+      for (const [key, task] of this.pending) {
+        if (key !== sid && this.runtime.running.get(key)?.run.sid !== sid)
+          continue;
+        this.runtime.interrupt(key);
+        active.push(task);
       }
+      await Promise.allSettled(active);
       return await this.resetState(sid, actor);
     } finally {
       this.clearing.delete(sid);
@@ -800,13 +807,17 @@ export class Engine {
       this.pending.has(sid) ||
       this.db.get("history", sid)?.length ||
       this.db.get("lastRun", sid) ||
+      this.db.list("executionLane", sid, 1).length ||
       this.db.get("summary", sid) ||
       this.db.first("SELECT 1 FROM queue WHERE sid=? AND state='pending'", sid)
     );
   }
   async resetState(sid, actor) {
     const { db } = this;
-    const last = db.get("lastCard", sid);
+    const lanes = db.list("executionLane", sid, -1);
+    const lastCards = [sid, ...lanes.map((x) => x.key)]
+      .map((k) => db.get("lastCard", k))
+      .filter(Boolean);
     if (this.rooms.rooms.get(sid)?.manual) await this.rooms.close(sid);
     for (const item of this.work.batches(sid)) this.work.cancel(item, item.id);
     const removed = [];
@@ -826,6 +837,10 @@ export class Engine {
         "forward",
       ])
         db.delete(group, sid);
+      for (const lane of lanes) {
+        for (const kind of ["lastRun", "lastCard", "executionLane"])
+          db.delete(kind, lane.key);
+      }
       for (const j of this.jobs.active(sid)) {
         if (["clock", "watch", "doc", "review", "event"].includes(j.kind)) {
           db.put("job", j.id, { ...j, active: false });
@@ -864,7 +879,7 @@ export class Engine {
       clearTimeout(emoji.timer);
       this.emoji.delete(sid);
     }
-    if (last) await this.delivery.retire(sid, last);
+    for (const mid of lastCards) await this.delivery.retire(sid, mid);
     await this.rooms.close(sid);
     return removed.length;
   }
@@ -875,7 +890,7 @@ export class Engine {
       !previous ||
       run.retried ||
       run.start <= this.db.get("cleared", run.sid, 0) ||
-      this.db.get("lastRun", run.sid) !== run.id
+      this.db.get("lastRun", executionKey(run)) !== run.id
     )
       return false;
     run.retried = true;

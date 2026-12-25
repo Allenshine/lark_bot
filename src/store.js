@@ -29,6 +29,12 @@ export function clean(s, limit = 600) {
     limit,
   );
 }
+// Keep the delivery address and permissions unchanged while isolating execution.
+export function executionKey(item) {
+  return item.fresh && item.job
+    ? JSON.stringify([item.sid, item.job])
+    : item.sid;
+}
 export function address(chat, root = "") {
   return { chat, root, sid: root ? chat + "/" + root : chat };
 }
@@ -206,7 +212,9 @@ export class Store {
   pending() {
     return this.rows(
       `SELECT * FROM queue AS q WHERE state='pending' AND due<=? AND
-   NOT EXISTS(SELECT 1 FROM queue b WHERE b.sid=q.sid AND b.state='pending' AND b.seq<q.seq AND b.due<=?)
+   NOT EXISTS(SELECT 1 FROM queue b WHERE b.sid=q.sid AND b.state='pending' AND b.seq<q.seq AND b.due<=?
+    AND (CASE WHEN json_extract(b.body,'$.fresh') THEN json_extract(b.body,'$.job') END)
+     IS (CASE WHEN json_extract(q.body,'$.fresh') THEN json_extract(q.body,'$.job') END))
    ORDER BY seq`,
       now(),
       now(),

@@ -1,4 +1,4 @@
-import { clean, clip } from "./store.js";
+import { executionKey, clean, clip } from "./store.js";
 
 const descriptions = {
   done: "已完成",
@@ -186,8 +186,8 @@ export async function changeView(engine, expected, who, key) {
       run.mid !== expected.mid ||
       run.chat !== expected.chat ||
       run.sid !== expected.sid ||
-      db.get("lastRun", run.sid) !== run.id ||
-      db.get("lastCard", run.sid) !== run.mid ||
+      db.get("lastRun", executionKey(run)) !== run.id ||
+      db.get("lastCard", executionKey(run)) !== run.mid ||
       db.get("removed", run.chat) ||
       !engine.allowed(who, run.chat) ||
       (run.speaker !== who && !engine.admin(who))

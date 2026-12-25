@@ -3,7 +3,7 @@ import { replyParts, controls } from "./reply-parts.js";
 import { publicView } from "./run-card.js";
 import { rememberReceipt } from "./relay-context.js";
 import { postSummary } from "./typography.js";
-import { clean, uid, clip } from "./store.js";
+import { executionKey, clean, uid, clip } from "./store.js";
 import { posts, nonce } from "./message.js";
 import { progress, ballot, modelPicker } from "./cards.js";
 
@@ -266,7 +266,7 @@ export class Delivery {
     r.painted = Date.now();
     return this.serialize(r.sid, () =>
       this.soft(r.sid, async () => {
-        const previous = this.db.get("lastCard", r.sid);
+        const previous = this.db.get("lastCard", executionKey(r));
         const card = this.renderProgress(r);
         let mid = r.mid;
         if (!mid && r.source !== "chat") mid = previous;
@@ -292,7 +292,7 @@ export class Delivery {
             card,
             "progress:" + r.id + (r.mid ? ":replacement" : ""),
           );
-        this.db.put("lastCard", r.sid, mid);
+        this.db.put("lastCard", executionKey(r), mid);
         if (previous && previous !== mid) await this.retire(r.sid, previous);
         r.mid = mid;
         this.db.put("run", r.id, r);

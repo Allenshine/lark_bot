@@ -6,7 +6,7 @@ import { offerChoice } from "./intent.js";
 import { reminderAnswer } from "./reminders.js";
 import { selection, cutoff } from "./plans.js";
 import { Checkpoint } from "./checkpoint.js";
-import { id, now, clip, clean } from "./store.js";
+import { executionKey, id, now, clip, clean } from "./store.js";
 import { catalog } from "./actions.js";
 import { isCodex } from "./models.js";
 
@@ -106,7 +106,7 @@ function startRun(engine, input) {
     engine,
     session,
     input.speaker,
-    input.source === "cron" ? input.quota : undefined,
+    (input.provenance || input.source) === "cron" ? input.quota : undefined,
   );
   const { chat, root, sid, dm, speaker, people, source, depth } = input;
   return {
@@ -140,6 +140,7 @@ function startRun(engine, input) {
     tokens: 0,
     quiet: engine.db.get("quiet", chat, false),
     fresh: input.fresh,
+    job: input.job,
   };
 }
 function limit(engine, run) {
@@ -225,6 +226,7 @@ export class Runtime {
             .payer !== "team")) ||
       input.files?.length ||
       input.fresh ||
+      slot.run.fresh ||
       slot.run.review ||
       slot.run.dispatch ||
       input.story ||
@@ -512,9 +514,11 @@ export class Runtime {
     };
     slot.remaining = [];
     slot.checkpoint = new Checkpoint(engine, slot);
-    this.running.set(sid, slot);
+    const lane = executionKey(r);
+    this.running.set(lane, slot);
     db.put("request", r.id, input);
-    db.put("lastRun", sid, r.id);
+    if (lane !== sid) db.put("executionLane", lane, { sid, key: lane });
+    db.put("lastRun", lane, r.id);
     db.log(
       sid,
       "start",
@@ -657,7 +661,7 @@ export class Runtime {
               : "SILENT",
         ),
       ]);
-      this.running.delete(sid);
+      this.running.delete(lane);
     }
   }
 }

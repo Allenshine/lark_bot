@@ -5,6 +5,8 @@ const repeatable = new Set([
   "history",
   "search",
   "read_page",
+  "search_project",
+  "read_project",
   "files",
   "read_file",
   "count_tokens",

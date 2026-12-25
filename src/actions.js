@@ -31,12 +31,13 @@ export function catalog(engine, run, signal, step, child = false) {
       definition: { name, description, parameters },
     });
   };
-  add("history", "读取当前会话最近发言，仅用于回答本轮问题", {}, () =>
-    db
-      .list("incoming", sid, 30)
-      .reverse()
-      .map((m) => ({ speaker: m.speaker, text: clip(m.text, 400) })),
-  );
+  if (!run.fresh)
+    add("history", "读取当前会话最近发言，仅用于回答本轮问题", {}, () =>
+      db
+        .list("incoming", sid, 30)
+        .reverse()
+        .map((m) => ({ speaker: m.speaker, text: clip(m.text, 400) })),
+    );
   add(
     "search",
     "检索本会话的文档、笔记和操作手册",
