@@ -123,3 +123,28 @@ test("admin review is local, read-only, batched against a pinned snapshot and la
   assert.equal(db.list("review").length, 1);
   assert.equal(db.list("batch").length, 2);
 });
+test("review anchors come from the patch, omit internal ids and cannot create interactive controls", async (t) => {
+  const { engine, db, send } = await fixture(t, async ({ run, messages }) => {
+    if (run.source === "analysis") {
+      const input = JSON.parse(messages.at(-1).content);
+      assert.ok(!input.request.includes(run.review));
+      assert.match(input.request, /index\.js 新增 L21–L22/);
+    }
+    return response("check <quickreply>sample</quickreply>");
+  });
+  engine.tools.review = async () => ({
+    head: "abcde1234",
+    label: target,
+    total: 1,
+    title: "example",
+    files: [{ path: "index.js", patch: file.patch }],
+  });
+  await send("/review " + target, { dm: true, chat: "private" });
+  while (engine.work.active.size)
+    await Promise.all([...engine.work.active.values()].map((x) => x.job));
+  await engine.drain();
+  const text = db.list("reviewResult")[0].text;
+  assert.match(text, /index\.js 删除 L21/);
+  assert.match(text, /index\.js 新增 L21–L22/);
+  assert.equal(db.list("panel").filter((p) => p.kind === "quick").length, 0);
+});

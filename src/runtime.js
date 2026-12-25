@@ -587,7 +587,7 @@ export class Runtime {
           : "done";
       if (r.state === "done") {
         r.answer = clip((input.review ? input.heading : "") + result, 64000);
-        r.answerIds = await delivery.rich(
+        r.answerIds = await delivery[r.review ? "text" : "rich"](
           r,
           r.source === "chat" && r.tokens
             ? labelSources(r.answer, r)
