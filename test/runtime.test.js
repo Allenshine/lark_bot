@@ -95,7 +95,11 @@ test("merged forwards coalesce follow-up text but never cross threads", async (t
   const { engine, db, send } = await fixture(t);
   await engine.message(message({}, { mid: "m", type: "merge_forward" }));
   await send("another", { thread: "t", root: "r" });
-  assert.equal(await send("question"), "merged");
+  assert.equal(
+    await send("question", { parent: "m", mid: "question" }),
+    "merged",
+  );
+  assert.equal(db.list("run", "team")[0].replyTo, "question");
   assert.equal(db.list("run", "team").length, 1);
   assert.match(db.list("run", "team")[0].title, /question/);
 });

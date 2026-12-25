@@ -158,7 +158,7 @@ test("unbinding a key stops even an already open sponsorship confirmation", asyn
   const { send, db, engine } = await fixture(t, async () => response(), {
     personal: new Map([["guest", "not-real"]]),
   });
-  await send("/sponsor", { user: "guest" });
+  await send("/agentplan", { user: "guest" });
   const p = db.list("panel")[0];
   assert.equal(
     await engine.click(click(p, "account:0:sponsor", "guest")),

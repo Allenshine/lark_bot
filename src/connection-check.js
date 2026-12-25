@@ -75,6 +75,10 @@ export class ConnectionCheck {
     this.trials = new Map();
   }
   // A trial belongs to this process and a single card, not the union of all events.
+  reset(sid) {
+    for (const [kind, row] of this.trials)
+      if (row.sid === sid) this.trials.delete(kind);
+  }
   progress() {
     return Object.fromEntries(
       [...this.trials].map(([name, row]) => [
@@ -122,7 +126,10 @@ export class ConnectionCheck {
       run.keys[0] !== input.key
     )
       return;
-    if (run.answerIds.every((mid) => this.db.get("out", mid)?.sid === row.sid))
+    if (
+      run.answerIds.some((mid) => this.db.get("out", mid)?.type === "post") &&
+      run.answerIds.every((mid) => this.db.get("out", mid)?.sid === row.sid)
+    )
       row.answered = now();
   }
   mark(key) {

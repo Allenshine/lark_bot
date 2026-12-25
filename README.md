@@ -92,7 +92,7 @@ npm start
 | 异步拆解和审阅 | `/parallel 发版检查 \| 依赖是否齐全 \| 还需验证什么`、`/tasks`、`/review` |
 | 会话数据 | `/sql list`、`/db list` |
 | 查看和取消任务 | `/jobs`、`/cancel 编号` |
-| 会话诊断 | `/ops`、`/gateway`、`/quiet on` |
+| 会话诊断 | `/ops status`、`/gateway`、`/quiet on` |
 | 查阅详细功能 | [命令与权限](docs/commands.md) · [运行、接口和恢复](docs/operations.md) · [本机客户端](docs/client.md) |
 
 ## 验证

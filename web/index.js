@@ -137,10 +137,16 @@ function component(x, mid) {
   if (x.tag === "div" && x.text?.tag === "plain_text")
     return el("p", x.text.content);
   if (x.tag === "hr") return el("hr");
+  if (x.tag === "button" && (x.disabled || !x.behaviors?.[0]?.value)) {
+    const b = el("button", x.text.content);
+    b.disabled = true;
+    return b;
+  }
   if (x.tag === "button")
     return button(
       x.text.content,
       async () => {
+        if (x.confirm && !window.confirm(x.confirm.text.content)) return;
         const out = await api("/api/demo", {
           ...target(),
           type: "button",
@@ -175,13 +181,18 @@ function message(m) {
     el("div", who + "　" + stamp(m.at) + " " + (badges[m.emoji] || ""), "who"),
   );
   if (m.type === "interactive") {
-    const card = el("div", null, "card " + m.body.header.template);
-    const header = el("h3", m.body.header.title.content);
-    if (m.body.header.subtitle)
+    const card = el(
+      "div",
+      null,
+      "card " + (m.body.header?.template || "compact"),
+    );
+    const header = el("h3", m.body.header?.title.content);
+    if (m.body.header?.subtitle)
       header.append(el("small", m.body.header.subtitle.content));
     const box = el("div", null, "card-body");
     box.append(...m.body.body.elements.map((x) => component(x, m.mid)));
-    card.append(header, box);
+    if (m.body.header) card.append(header);
+    card.append(box);
     node.append(card);
   } else {
     const bubble = rich(

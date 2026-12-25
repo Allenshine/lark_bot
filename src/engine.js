@@ -49,6 +49,7 @@ export class Engine {
     this.directory = new ChatDirectory(this);
     this.databases = new Databases(this);
     this.pending = new Map();
+    this.clearing = new Set();
     this.handlers = new Map();
     this.emoji = new Map();
     this.timers = [];
@@ -115,6 +116,42 @@ export class Engine {
       props.models || this.config.MODELS,
     );
   }
+  async requestBrowser(target) {
+    const room = this.rooms.rooms.get(target.sid);
+    if (!target.dm || !room?.manual || !this.admin(target.speaker))
+      throw Error("浏览器需要管理员私聊接管");
+    try {
+      const card = await this.ask(target, {
+        kind: "browser",
+        question: "接管浏览器",
+      });
+      room.handOff = card.id;
+    } catch (error) {
+      room.manual = false;
+      throw error;
+    }
+  }
+  async releaseBrowser(target, button) {
+    const room = this.rooms.rooms.get(target.sid);
+    if (button && (!room?.manual || room.handOff !== button.id)) return false;
+    const panel = button || this.db.get("panel", room?.handOff || "");
+    const result = await this.rooms.control(target.sid, { kind: "release" });
+    if (panel) {
+      panel.state = "done";
+      this.delivery.stage(panel);
+      delete room.handOff;
+    }
+    this.enqueue(
+      wake(
+        panel || target,
+        "browser",
+        "用户已交回页面控制权，继续未完成的任务。",
+        panel?.id || uid(),
+      ),
+    );
+    if (panel) await this.delivery.update(panel, this.config.MODELS);
+    return result;
+  }
   parallel(...args) {
     return this.runtime.parallel(...args);
   }
@@ -127,7 +164,7 @@ export class Engine {
     if (this.stopped) return;
     for (const input of this.db.pending()) {
       if (this.pending.size >= this.config.WORKERS) break;
-      if (this.pending.has(input.sid)) continue;
+      if (this.pending.has(input.sid) || this.clearing.has(input.sid)) continue;
       if (
         this.models.held(input.chat) &&
         this.allowed(input.speaker, input.chat) &&
@@ -325,7 +362,8 @@ export class Engine {
   async handle(type, data) {
     if (type === "message") return this.message(data);
     if (type === "button") return this.click(data);
-    if (type === "emoji") return this.reaction(data);
+    if (type === "emoji" || type === "removeEmoji")
+      return this.reaction(data, type === "removeEmoji");
     if (type === "joined" || type === "left") {
       const chat = data.chat_id;
       if (!chat) return;
@@ -352,11 +390,32 @@ export class Engine {
       if (this.db.get("createdChat", chat)?.at > now() - 300000) return;
       const speaker = data.operator_id?.open_id;
       if (!this.allowed(speaker, chat) || this.db.get("quiet", chat)) return;
+      this.jobs.observe({
+        ...address(chat),
+        speaker,
+        key: uid(),
+        text: data.name || "",
+        event: "joined",
+      });
       await this.welcome.join(chat, speaker, data);
     }
   }
   async message(data) {
-    const m = inbound(data, this.port.bot);
+    const app = data.sender?.sender_type === "app";
+    const m = inbound(
+      app ? { ...data, sender: { ...data.sender, sender_type: "user" } } : data,
+      this.port.bot,
+    );
+    if (app) {
+      if (
+        m &&
+        !m.dm &&
+        m.speaker !== this.config.FEISHU_APP_ID &&
+        this.allowed(m.speaker, m.chat)
+      )
+        this.jobs.observe({ ...m, senderType: "app" });
+      return "ignore";
+    }
     if (!m || !this.allowed(m.speaker, m.chat)) return "ignore";
     const { db, delivery } = this;
     if (db.get("delivery", m.key)) return "duplicate";
@@ -376,13 +435,34 @@ export class Engine {
       return gate;
     }
     this.jobs.observe(m);
-    const origin = m.parent && db.get("out", m.parent)?.back;
+    const referenced = [m.parent, data.message.root_id]
+      .filter(Boolean)
+      .map((key) => db.get("out", key) || db.get("replyChain", key))
+      .find(
+        (row) =>
+          row?.chat === m.chat && row.back?.sid !== m.sid && row.back?.reply,
+      );
+    const origin = referenced?.back;
     if (origin?.reply && origin.sid !== m.sid) {
+      db.put("replyChain", m.mid, {
+        sid: m.sid,
+        chat: m.chat,
+        mid: m.mid,
+        back: origin,
+        first: referenced.first || referenced.mid,
+        text: m.text.slice(0, 320),
+      });
       this.enqueue(
         wake(
           origin,
           "transfer",
-          JSON.stringify({ from: m.speaker, reply: m.text, chat: m.chat }),
+          JSON.stringify({
+            from: m.speaker,
+            reply: m.text,
+            chat: m.chat,
+            original: referenced.first || referenced.mid,
+            message: m.mid,
+          }),
           m.key,
         ),
       );
@@ -431,8 +511,14 @@ export class Engine {
     });
     this.checks.bind(m);
     db.put("incoming", m.mid, m);
-    const waiting = db.get("forward", m.sid);
-    if (waiting && waiting.until >= now() && waiting.speaker === m.speaker) {
+    const pair = m.parent || m.reference;
+    const waiting = pair && db.get("forward", pair);
+    if (
+      waiting &&
+      waiting.sid === m.sid &&
+      waiting.until >= now() &&
+      waiting.speaker === m.speaker
+    ) {
       const row = db.first(
         "SELECT body FROM queue WHERE key=? AND state='pending'",
         waiting.key,
@@ -440,6 +526,9 @@ export class Engine {
       if (row) {
         const original = JSON.parse(row.body);
         original.text += "\n" + m.text;
+        original.replyTo = m.mid;
+        original.followup = m.mid;
+        original.people = [...new Set([...original.people, ...m.people])];
         original.files = [
           ...(original.files || []),
           ...m.files.map((f) => ({ ...f, mid: m.mid })),
@@ -450,7 +539,7 @@ export class Engine {
           now(),
           waiting.key,
         );
-        db.delete("forward", m.sid);
+        db.delete("forward", pair);
         db.put("delivery", m.key, true);
         this.pump();
         return "merged";
@@ -458,7 +547,12 @@ export class Engine {
     }
     if (m.kind === "merge_forward") {
       const until = now() + 1000;
-      db.put("forward", m.sid, { key: m.key, until, speaker: m.speaker });
+      db.put("forward", m.mid, {
+        sid: m.sid,
+        key: m.key,
+        until,
+        speaker: m.speaker,
+      });
       this.enqueue(m, until);
     } else {
       const held = this.models.held(m.chat);
@@ -473,10 +567,12 @@ export class Engine {
     db.put("delivery", m.key, true);
     return "queued";
   }
-  async reaction(data) {
+  async reaction(data, removed = false) {
     if (this.db.get("proxy", data.message_id || "")) return;
     const person = data.user_id?.open_id;
-    const out = this.db.get("out", data.message_id || "");
+    const out =
+      this.db.get("out", data.message_id || "") ||
+      this.db.get("replyChain", data.message_id || "");
     if (
       !out ||
       person === this.port.bot ||
@@ -497,7 +593,34 @@ export class Engine {
         return;
     }
     const back = out.back?.reaction ? out.back : null;
-    const session = back || this.db.get("session", out.sid);
+    if (!back || back.sid === out.sid)
+      this.jobs.observe({
+        ...out,
+        key: uid(),
+        speaker: person,
+        text: data.reaction_type?.emoji_type,
+        event: removed ? "removeEmoji" : "emoji",
+      });
+    if (back && back.sid !== out.sid) {
+      this.enqueue(
+        wake(
+          back,
+          "transfer",
+          JSON.stringify({
+            from: person,
+            action: removed ? "removed" : "added",
+            emoji: data.reaction_type?.emoji_type,
+            chat: out.chat,
+            message: out.mid,
+            original: out.first || out.mid,
+            excerpt: out.text,
+          }),
+        ),
+      );
+      return;
+    }
+    if (removed || out.first) return;
+    const session = home;
     if (!session) return;
     const key = session.sid;
     const item = this.emoji.get(key) || { list: [] };
@@ -545,6 +668,8 @@ export class Engine {
         (r.speaker !== who && !this.admin(who))
       )
         return false;
+      if (key === "main" && r.state === "running")
+        return this.runtime.stopMain(r.sid);
       if (["stop", "children"].includes(key) && r.state === "running")
         return this.runtime.interrupt(r.sid, key === "children");
       if (key === "resume" && ["failed", "stopped"].includes(r.state))
@@ -560,6 +685,14 @@ export class Engine {
       now() - p.created > 14 * 86400000
     )
       return false;
+    if (p.kind === "browser")
+      return (
+        key === "release-browser" &&
+        who === p.speaker &&
+        this.admin(who) &&
+        p.dm &&
+        !!(await this.releaseBrowser(p, p))
+      );
     if (p.kind === "board") return boardAction(this.work, p, who, key);
     if (p.kind === "dispatch") return confirmDispatch(this, p, who, key);
     if (["account", "usage"].includes(p.kind)) {
@@ -571,6 +704,12 @@ export class Engine {
     } else {
       const n = Number(key.slice(5));
       if (!/^vote:\d+$/.test(key) || !p.options[n]) return false;
+      if (p.kind === "quick") {
+        p.votes[who] = n;
+        p.state = "done";
+        p.selected = n;
+        p.actor = who;
+      }
       if (p.kind === "choice") {
         if (who !== p.speaker && !this.admin(who)) return false;
         p.votes[who] = n;
@@ -594,10 +733,17 @@ export class Engine {
       )
         return false;
       if (
-        ["poll", "rating"].includes(p.kind) &&
+        ["poll", "rating", "mark"].includes(p.kind) &&
         !markVote(db, p, who, Number(key.slice(5)))
       )
         return false;
+      if (p.kind === "quick") {
+        const target = { ...p, speaker: who };
+        const text = p.options[p.selected];
+        db.enqueue(
+          wake(target, "callback", text, "quick:" + ref, { people: [who] }),
+        );
+      }
       if (p.kind === "rating") recordRating(db, p);
       delivery.stage(p);
       db.log(p.sid, "card." + p.kind, { id: ref, who, key });
@@ -614,23 +760,62 @@ export class Engine {
       return true;
     });
     if (!changed) return false;
+    this.jobs.observe({
+      sid: p.sid,
+      chat,
+      root: p.root,
+      speaker: who,
+      key: uid(),
+      mid,
+      text: key,
+      kind: p.kind,
+      event: "button",
+    });
     this.checks.mark("click");
     await delivery.update(p, config.MODELS);
     this.pump();
     return true;
   }
   async clear(sid, actor) {
-    const { db } = this;
-    if (this.pending.has(sid)) throw Error("请先中止当前任务");
-    const pending = db.first(
-      "SELECT count(*) n FROM queue WHERE sid=? AND state='pending'",
-      sid,
+    if (this.clearing.has(sid)) throw Error("正在清空此会话");
+    this.clearing.add(sid);
+    clearTimeout(this.emoji.get(sid)?.timer);
+    this.emoji.delete(sid);
+    try {
+      const active = this.pending.get(sid);
+      if (active) {
+        this.runtime.interrupt(sid);
+        await active;
+      }
+      return await this.resetState(sid, actor);
+    } finally {
+      this.clearing.delete(sid);
+      this.pump();
+    }
+  }
+  hasContext(sid) {
+    return !!(
+      this.pending.has(sid) ||
+      this.db.get("history", sid)?.length ||
+      this.db.get("lastRun", sid) ||
+      this.db.get("summary", sid) ||
+      this.db.first("SELECT 1 FROM queue WHERE sid=? AND state='pending'", sid)
     );
-    if (pending.n) throw Error("请等待排队中的消息处理完毕");
+  }
+  async resetState(sid, actor) {
+    const { db } = this;
     const last = db.get("lastCard", sid);
+    if (this.rooms.rooms.get(sid)?.manual) await this.rooms.close(sid);
     for (const item of this.work.batches(sid)) this.work.cancel(item, item.id);
     const removed = [];
     db.transaction(() => {
+      db.run(
+        "UPDATE queue SET state='cancelled',stamp=? WHERE sid=? AND state='pending'",
+        now(),
+        sid,
+      );
+      if (db.get("session", sid))
+        this.update(sid, { speaker: undefined, seen: undefined });
       for (const group of [
         "history",
         "summary",
@@ -650,6 +835,9 @@ export class Engine {
           p.state === "open" &&
           [
             "choice",
+            "quick",
+            "browser",
+            "mark",
             "model",
             "ack",
             "account",
@@ -661,9 +849,11 @@ export class Engine {
           db.put("panel", p.id, { ...p, state: "cancelled" });
       }
       db.run(
-        "DELETE FROM objects WHERE scope=? AND category IN ('snapshot','incoming','relayContext')",
+        "DELETE FROM objects WHERE scope=? AND category IN ('snapshot','incoming','relayContext','feedAnchor','watchState','forward')",
         sid,
       );
+      this.checks.reset(sid);
+      db.run("DELETE FROM objects WHERE category='probe' AND scope=?", sid);
       db.put("cleared", sid, now());
       db.log(sid, "cleared", { speaker: actor, cancelled: removed.length });
     });
@@ -672,7 +862,7 @@ export class Engine {
       clearTimeout(emoji.timer);
       this.emoji.delete(sid);
     }
-    if (last) await this.delivery.soft(sid, () => this.port.recall(last));
+    if (last) await this.delivery.retire(sid, last);
     await this.rooms.close(sid);
     return removed.length;
   }

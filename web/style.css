@@ -910,3 +910,32 @@ progress {
     font-size: 12px;
   }
 }
+.card.compact .card-body {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.card.compact .row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.card.compact .row > * {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.card.compact .row > details {
+  flex: 1 1 130px;
+  overflow-wrap: anywhere;
+}
+.card.compact .row > details[open] {
+  flex-basis: 100%;
+}
+.card.compact button {
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.card.compact .row > p,
+.card.compact summary {
+  padding: 5px 0;
+}

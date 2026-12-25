@@ -15,7 +15,7 @@ export function redactAccess(s) {
     "[已隐藏登录凭据]",
   );
 }
-export function clean(s) {
+export function clean(s, limit = 600) {
   return clip(
     redactAccess(s)
       .replace(
@@ -26,7 +26,7 @@ export function clean(s) {
         /(password|token|secret|api.key)\s*[=:]\s*\S+/gi,
         "$1=[redacted]",
       ),
-    600,
+    limit,
   );
 }
 export function address(chat, root = "") {
@@ -99,6 +99,21 @@ export class Store {
     return row ? JSON.parse(row.body) : fallback;
   }
   put(type, key, value, scope = value?.sid || "") {
+    if (type === "job") {
+      const prev = this.get(type, key);
+      if (
+        !prev ||
+        ["sid", "active", "paused", "prompt"].some((k) => prev[k] !== value[k])
+      ) {
+        for (const sid of new Set([scope, prev?.sid].filter(Boolean)))
+          this.put("jobOverlay", sid, {
+            sid,
+            revision: uid(),
+            attempts: 0,
+            due: now(),
+          });
+      }
+    }
     this.run(
       "INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?)",
       type,
@@ -215,8 +230,16 @@ export class Store {
       now() - 7 * day,
     );
     this.run(
-      "DELETE FROM objects WHERE category IN ('delivery','click','incoming','out','posted','panel','hook','snapshot','proxy','accepted','command') AND updated<?",
+      "DELETE FROM objects WHERE category IN ('delivery','click','incoming','out','matched','replyChain','feedAnchor','posted','panel','hook','snapshot','proxy','accepted','command') AND updated<?",
       now() - 14 * day,
+    );
+    this.run(
+      "DELETE FROM objects WHERE category='forward' AND updated<?",
+      now() - 60000,
+    );
+    this.run(
+      "DELETE FROM objects WHERE category='picture' AND updated<?",
+      now() - day,
     );
     this.run("DELETE FROM journal WHERE at<?", now() - 90 * day);
   }

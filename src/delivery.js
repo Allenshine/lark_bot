@@ -1,3 +1,5 @@
+import { resolve } from "./resources.js";
+import { replyParts, controls } from "./reply-parts.js";
 import { publicView } from "./run-card.js";
 import { rememberReceipt } from "./relay-context.js";
 import { postSummary } from "./typography.js";
@@ -32,9 +34,13 @@ export class Delivery {
         chat: target.chat,
         root: target.root,
         mid,
+        type,
         back,
         text: clip(
-          postSummary(body) || body.header?.title?.content || type,
+          postSummary(body) ||
+            body.header?.title?.content ||
+            body.config?.summary?.content ||
+            type,
           320,
         ),
         at: Date.now(),
@@ -57,10 +63,58 @@ export class Delivery {
     }
     return ids;
   }
+  async rich(target, text, key = uid(), back = null) {
+    const parts = replyParts(text);
+    if (parts.length === 1 && parts[0].text !== undefined)
+      return this.text(target, text, key, back);
+    const ids = [];
+    for (const [n, part] of parts.entries()) {
+      const step = key + ":part:" + n;
+      if (part.text !== undefined) {
+        ids.push(...(await this.text(target, part.text, step, back)));
+        continue;
+      }
+      if (part.picture) {
+        const data = resolve(this.db, target, part);
+        if (data) ids.push(await this.send(target, "image", data, step, back));
+        else
+          ids.push(
+            ...(await this.text(
+              target,
+              "[图片已失效或不属于此会话]",
+              step,
+              back,
+            )),
+          );
+        continue;
+      }
+      const panel = controls(target, part, step);
+      const old = this.db.get("panel", panel.id);
+      if (old) {
+        ids.push(old.mid);
+        continue;
+      }
+      panel.mid = await this.send(
+        target,
+        "interactive",
+        ballot(panel),
+        step,
+        back,
+      );
+      this.db.put("panel", panel.id, panel);
+      ids.push(panel.mid);
+    }
+    return ids;
+  }
   async panel(target, panel, models) {
     const render =
       panel.kind === "model" ? modelPicker(panel, models) : ballot(panel);
-    panel.mid = await this.send(target, "interactive", render, panel.id);
+    panel.mid = await this.send(
+      panel.kind === "model" ? { ...target, replyCard: true } : target,
+      "interactive",
+      render,
+      panel.id,
+    );
     return this.db.put("panel", panel.id, panel);
   }
   async reaction(input, emoji) {
@@ -98,6 +152,17 @@ export class Delivery {
     });
   }
   async retryUpdates(models) {
+    await Promise.all(
+      ["jobOverlay", "pendingRecall"].flatMap((kind) =>
+        this.db
+          .list(kind, null, -1)
+          .filter((row) => row.due <= Date.now() && !this.lanes.has(row.sid))
+          .slice(0, 6)
+          .map((row) =>
+            this.serialize(row.sid, () => this.maintain(kind, row)),
+          ),
+      ),
+    );
     const rows = this.db
       .list("panelRefresh", null, -1)
       .filter((x) => x.due <= Date.now() && !this.lanes.has("panel:" + x.id))
@@ -143,6 +208,50 @@ export class Delivery {
       }
     });
   }
+  async maintain(kind, row) {
+    const { db } = this;
+    const key = row.mid || row.sid;
+    const current = () => db.get(kind, key)?.revision === row.revision;
+    if (!current()) return;
+    const latest = db.get("lastCard", row.sid);
+    try {
+      if (kind === "pendingRecall") {
+        if (row.mid !== latest) await this.port.recall(row.mid);
+      } else {
+        const r = db.get("run", db.get("lastRun", row.sid, ""));
+        if (
+          r?.mid &&
+          r.mid === latest &&
+          !r.quiet &&
+          !db.get("removed", r.chat) &&
+          !db.get("quiet", r.chat)
+        )
+          await this.port.patch(r.mid, this.renderProgress(r));
+      }
+    } catch (err) {
+      if (!current()) return;
+      db.log(row.sid, "delivery.warning", {
+        action: kind,
+        message: clean(err.message),
+      });
+      if (++row.attempts < 5)
+        return db.put(kind, key, {
+          ...row,
+          due: Date.now() + 1000 * 2 ** row.attempts,
+        });
+    }
+    if (current()) db.delete(kind, key);
+  }
+  async retire(sid, mid) {
+    const row = this.db.put("pendingRecall", mid, {
+      sid,
+      mid,
+      revision: uid(),
+      attempts: 0,
+      due: Date.now(),
+    });
+    await this.maintain("pendingRecall", row);
+  }
   renderProgress(r) {
     return progress(
       r,
@@ -152,7 +261,8 @@ export class Delivery {
   }
   async paint(r, force = false) {
     if (r.quiet) return;
-    if (!force && Date.now() - r.painted < 1100) return;
+    if (!force && (this.lanes.has(r.sid) || Date.now() - r.painted < 1100))
+      return;
     r.painted = Date.now();
     return this.serialize(r.sid, () =>
       this.soft(r.sid, async () => {
@@ -182,9 +292,8 @@ export class Delivery {
             card,
             "progress:" + r.id + (r.mid ? ":replacement" : ""),
           );
-        if (previous && previous !== mid)
-          await this.soft(r.sid, () => this.port.recall(previous));
         this.db.put("lastCard", r.sid, mid);
+        if (previous && previous !== mid) await this.retire(r.sid, previous);
         r.mid = mid;
         this.db.put("run", r.id, r);
       }),

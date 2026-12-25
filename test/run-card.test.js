@@ -91,8 +91,70 @@ test("detail view survives heartbeat, handover waits for completion and cannot e
   await engine.drain();
   await more;
   const card = db.get("demo", run.mid).body;
-  assert.match(card.header.title.content, /已完成/);
+  assert.match(card.config.summary.content, /已完成/);
   assert.match(JSON.stringify(card), /本轮详情/);
   assert.match(JSON.stringify(card), /交接/);
   assert.equal(db.get("run", run.id).state, "done");
+});
+import { call as toolCall } from "./fixtures.js";
+test("compact first row separates main interruption from child completion and resumes from the stored result", async (t) => {
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let count = 0;
+  const { engine, db } = await fixture(t, async ({ functions, messages }) => {
+    if (!functions.some((x) => x.name === "parallel")) {
+      count++;
+      if (count === 2) started.resolve();
+      await release.promise;
+      return response("branch result");
+    }
+    if (messages.some((x) => x.role === "tool")) return response("combined");
+    return toolCall("parallel", { questions: ["one", "two"] });
+  });
+  await engine.message(message("start"));
+  await started.promise;
+  const r = db.list("run")[0];
+  const card = engine.delivery.renderProgress(r);
+  assert.equal(card.header, undefined);
+  assert.equal(
+    card.body.elements[0].columns[0].elements[0].tag,
+    "collapsible_panel",
+  );
+  assert.match(JSON.stringify(card), /中断主任务/);
+  await engine.click(click(r, "main"));
+  assert.equal(db.get("run", r.id).mainStopped, true);
+  release.resolve();
+  await engine.drain();
+  assert.equal(db.get("run", r.id).state, "stopped");
+  assert.match(JSON.stringify(db.get("snapshot", r.id)), /branch result/);
+  await engine.click(click(r, "resume"));
+  await engine.drain();
+  assert.equal(db.list("run")[0].answer, "combined");
+  assert.equal(count, 2);
+});
+test("finished cards follow new and cancelled timers and recover a failed recall without touching the latest card", async (t) => {
+  const { send, engine, db, port, dest } = await fixture(t);
+  await send("start");
+  const first = db.list("run")[0];
+  const card = () => JSON.stringify(db.get("demo", first.mid).body);
+  const j = engine.jobs.create(dest, "clock", "release", { delay: "1h" });
+  await engine.delivery.retryUpdates([]);
+  assert.match(card(), /1 个提醒/);
+  engine.jobs.cancel("team", j.id, "owner", false);
+  await engine.delivery.retryUpdates([]);
+  assert.doesNotMatch(card(), /1 个提醒/);
+  const recall = port.recall.bind(port);
+  port.recall = async () => {
+    throw Error("temporarily unavailable");
+  };
+  await send("another");
+  const latest = db.get("lastCard", "team");
+  const failed = db.get("pendingRecall", first.mid);
+  assert.equal(failed.attempts, 1);
+  port.recall = recall;
+  db.put("pendingRecall", first.mid, { ...failed, due: 0 });
+  await engine.delivery.retryUpdates([]);
+  assert.equal(db.get("demo", first.mid), null);
+  assert.ok(db.get("demo", latest));
+  assert.equal(db.list("pendingRecall").length, 0);
 });

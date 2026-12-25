@@ -22,7 +22,7 @@ export function requirements(panel) {
 }
 export function acceptSeat(panel, who, key) {
   const seat =
-    key === "ack"
+    key === "ack" || key === "ack:" + who
       ? who
       : key.startsWith("proxy:") && panel.proxy === who
         ? key.slice(6)
@@ -120,7 +120,8 @@ export function markVote(db, p, who, n) {
   const key = p.mark || p.id;
   const latest = JSON.stringify([p.sid, key, who]);
   const previous = db.get("latestVote", latest);
-  if (p.mode === "latest" && previous?.option === p.options[n]) return false;
+  const value = p.values?.[n] || p.options[n];
+  if (p.mode === "latest" && previous?.option === value) return false;
   if (p.mode === "per-user" && Object.hasOwn(p.votes, who)) return false;
   if (p.mode !== "multi" && p.votes[who] === n) return false;
   const item = {
@@ -133,7 +134,8 @@ export function markVote(db, p, who, n) {
     mode: p.mode,
     who,
     selected: n,
-    option: p.options[n],
+    option: value,
+    label: p.options[n],
     response: p.responses?.[n] || "",
     at: now(),
   };
@@ -148,9 +150,14 @@ export function markVote(db, p, who, n) {
   p.recent = [...p.recent.slice(-9), item];
   db.put("mark", item.id, item);
   if (p.mode === "latest") db.put("latestVote", latest, item);
-  if (p.wake)
+  if (p.wake || p.wakes?.[n])
     db.enqueue(
-      wake(p, "callback", p.question + "\n" + JSON.stringify(item), item.id),
+      wake(
+        p.kind === "mark" ? { ...p, speaker: who } : p,
+        "callback",
+        p.question + "\n" + JSON.stringify(item),
+        item.id,
+      ),
     );
   return true;
 }

@@ -131,8 +131,11 @@ test(
     assert.equal(posts[0].type, "interactive");
     assert.equal(posts[1].type, "post");
     assert.match(postSummary(posts[1].body), /15/);
-    assert.ok(posts.every((x) => x.dest === "studio" && !x.thread));
-    assert.ok(edits.some((x) => x.body.header.template === "green"));
+    assert.equal(posts[0].dest, "studio");
+    assert.ok(posts[1].path.endsWith("/first/reply") && !posts[1].thread);
+    assert.ok(
+      edits.some((x) => x.body.config.summary.content.includes("已完成")),
+    );
     const task = db.list("run", "studio")[0];
     for (const [key, expected] of [
       ["details", "本轮详情"],
@@ -165,9 +168,7 @@ test(
     assert.equal(result.state, "done");
     assert.ok(result.tokens > 0);
     assert.ok(
-      posts
-        .slice(2)
-        .every((x) => x.path.endsWith("/topic-a/reply") && x.thread),
+      posts.slice(2).every((x) => x.path.endsWith("/reply") && x.thread),
     );
     const picture = {
       zh_cn: {
@@ -342,10 +343,14 @@ test(
       );
       assert.equal(postSummary(records.at(-1).body).trim(), "15");
       assert.ok(
-        records.every((x) =>
-          opts.root
-            ? x.thread && x.path.endsWith("/" + opts.root + "/reply")
-            : !x.thread && x.dest === opts.chat,
+        records.every(
+          (x) =>
+            x.thread === !!opts.root &&
+            (x.type === "post"
+              ? x.path.endsWith("/question-" + kind + "/reply")
+              : opts.root
+                ? x.path.endsWith("/reply")
+                : x.dest === opts.chat),
         ),
       );
       assert.equal(engine.checks.progress()[kind], "answered");

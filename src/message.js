@@ -45,6 +45,12 @@ export function unpack(type, raw, bot, mentions = []) {
       collect(x);
       return "";
     }
+    if (x.json_card || x.user_card_content || x.card) {
+      const card = x.json_card || x.user_card_content || x.card;
+      const decoded = typeof card === "string" ? object(card) : card;
+      const content = walk(decoded, level + 1);
+      if (content) return content;
+    }
     if (x.tag === "button") return walk(x.text, level + 1);
     if (x.tag === "hr") return "\n";
     if (x.tag === "code_block")
@@ -57,6 +63,14 @@ export function unpack(type, raw, bot, mentions = []) {
       "elements",
       "text",
       "columns",
+      "fields",
+      "actions",
+      "summary",
+      "subtitle",
+      "i18n_elements",
+      "i18n_header",
+      "options",
+      "placeholder",
       "alt",
       "zh_cn",
       "en_us",
@@ -111,11 +125,14 @@ export function inbound(data, bot) {
     speaker,
     people: [...new Set(people)],
     mid: m.message_id,
+    replyTo: m.message_id,
     key: "msg:" + m.message_id,
     kind: m.message_type,
     dm: m.chat_type === "p2p",
     mentioned: mentions.some((x) => x.id?.open_id === bot),
     parent: m.parent_id || "",
+    reference: m.root_id || "",
+    senderType: sender.sender_type,
     text: redactAccess(parsed.text.trim()),
     files: parsed.files,
     source: "chat",

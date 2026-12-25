@@ -60,6 +60,22 @@ export class WelcomeDesk {
     const { db } = this;
     if (!this.e.admin(m.speaker)) throw Error("需要管理员权限");
     const [action, key] = arg.split(/\s+/);
+    if (action === "rerun") {
+      const chat = key || m.chat;
+      const session = db.get("session", chat);
+      if (
+        !session ||
+        session.dm ||
+        session.root ||
+        (!m.dm && m.chat !== chat) ||
+        !this.e.allowed(m.speaker, chat) ||
+        db.get("quiet", chat) ||
+        db.get("removed", chat)
+      )
+        throw Error("请选择已接入且未静默的群");
+      await this.join(chat, m.speaker, {}, true);
+      return reply("已重新执行入群流程");
+    }
     if (action === "off") {
       db.delete("onboard", "global");
       db.delete("entryOwner", "global");
@@ -109,10 +125,10 @@ export class WelcomeDesk {
     db.log(m.sid, "onboard." + action, { key, actor: m.speaker });
     return reply("规则状态已更新");
   }
-  async join(chat, operator, info) {
+  async join(chat, operator, info, manual = false) {
     const { db, e } = this;
     const saved = db.get("joinAttempt", chat);
-    if (saved && saved.at > now() - 5 * 60000) return;
+    if (!manual && saved && saved.at > now() - 5 * 60000) return;
     const target = address(chat);
     const ticket = { id: uid(), at: now(), chat };
     const rules = current(db).filter(
@@ -160,7 +176,10 @@ export class WelcomeDesk {
         target,
         "interactive",
         welcome(),
-        "join:" + chat + ":" + Math.floor(ticket.at / 300000),
+        "join:" +
+          chat +
+          ":" +
+          (manual ? ticket.id : Math.floor(ticket.at / 300000)),
       );
       db.put("joinAttempt", chat, ticket);
     }

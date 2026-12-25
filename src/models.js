@@ -214,6 +214,20 @@ export class Models {
         };
       }
     }
+    if (
+      local &&
+      request.messages[0]?.role === "system" &&
+      messages[0]?.role === "system"
+    ) {
+      const extra = messages[0].content.match(
+        /\n(?:本群协作指引|已有周期计划|资料用途和使用提示)[\s\S]*?(?=\n当前时间 )/,
+      )?.[0];
+      if (extra && !request.messages[0].content.includes(extra))
+        request.messages[0] = {
+          ...request.messages[0],
+          content: request.messages[0].content + extra,
+        };
+    }
     if (functions.length)
       request.tools = functions.map((f) => ({ type: "function", function: f }));
     if (run.effort !== "auto") request.reasoning_effort = run.effort;

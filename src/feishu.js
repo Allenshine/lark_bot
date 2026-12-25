@@ -172,6 +172,20 @@ export class Feishu {
     this.cache.set(chat, out);
     return out;
   }
+  async privateText(user, text, uuid) {
+    const response = await this.request(
+      "/im/v1/messages?receive_id_type=open_id",
+      "POST",
+      {
+        receive_id: user,
+        msg_type: "text",
+        content: JSON.stringify({ text }),
+        uuid,
+      },
+    );
+    if (!response.message_id) throw Error("私聊发送未确认");
+    return response.message_id;
+  }
   async privateCheck(user, card, uuid) {
     const result = await this.request(
       "/im/v1/messages?receive_id_type=open_id",
@@ -189,10 +203,14 @@ export class Feishu {
   }
   async send(to, type, body, uuid = uid()) {
     const payload = { msg_type: type, content: JSON.stringify(body), uuid };
-    const item = to.root
-      ? await this.request(msg(to.root) + "/reply", "POST", {
+    const anchor =
+      to.replyTo && (to.root || type !== "interactive" || to.replyCard)
+        ? to.replyTo
+        : to.root;
+    const item = anchor
+      ? await this.request(msg(anchor) + "/reply", "POST", {
           ...payload,
-          reply_in_thread: true,
+          reply_in_thread: Boolean(to.root),
         })
       : await this.request("/im/v1/messages?receive_id_type=chat_id", "POST", {
           ...payload,
@@ -200,6 +218,12 @@ export class Feishu {
         });
     if (!item.message_id) throw Error("飞书未返回消息编号");
     return item.message_id;
+  }
+  editPost(key, body) {
+    return this.request(msg(key), "PUT", {
+      msg_type: "post",
+      content: JSON.stringify(body),
+    });
   }
   patch(key, card) {
     return this.request(msg(key), "PATCH", { content: JSON.stringify(card) });
@@ -249,7 +273,17 @@ export class Feishu {
     form.set(image ? "image" : "file", new Blob([bytes]), name);
     return this.request(image ? "/im/v1/images" : "/im/v1/files", "POST", form);
   }
-  async chat(name, people, topic = false, uuid = uid()) {
+  async share(chat, period) {
+    const r = await this.request(
+      "/im/v1/chats/" + enc(chat) + "/link",
+      "POST",
+      { validity_period: period },
+    );
+    if (!r.share_link?.startsWith("https://"))
+      throw Error("未取得有效的入群链接");
+    return r.share_link;
+  }
+  async chat(name, people, topic = false, uuid = uid(), description) {
     return this.request(
       "/im/v1/chats?user_id_type=open_id&set_bot_manager=true&uuid=" +
         enc(uuid),
@@ -257,6 +291,7 @@ export class Feishu {
       {
         name,
         user_id_list: people,
+        description,
         chat_mode: topic ? "topic" : "group",
         chat_type: "private",
       },

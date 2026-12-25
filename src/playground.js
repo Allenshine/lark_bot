@@ -30,6 +30,9 @@ export class Playground {
     });
     return mid;
   }
+  editPost(key, body) {
+    return this.patch(key, body);
+  }
   async patch(key, body) {
     const value = this.db.get("demo", key);
     if (!value) throw Error("找不到这张卡片");
@@ -69,6 +72,11 @@ export class Playground {
     const key = uid();
     this.db.put("sampleFile", key, { name, size: bytes.length });
     return image ? { image_key: key } : { file_key: key };
+  }
+  async share(chat, period) {
+    return (
+      "https://example.invalid/join/" + encodeURIComponent(chat) + "/" + period
+    );
   }
   async chat(name) {
     return { chat_id: "local_" + uid().slice(0, 8), name };

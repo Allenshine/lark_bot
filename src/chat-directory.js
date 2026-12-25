@@ -8,7 +8,7 @@ export class ChatDirectory {
     this.db = engine.db;
     this.inflight = new Map();
   }
-  prepare(m, name, people, { topic = false, copy = false } = {}) {
+  prepare(m, name, people, { topic = false, copy = false, description } = {}) {
     const previous = this.db.get("creation", m.key);
     if (previous) return previous;
     if (!this.engine.admin(m.speaker)) throw Error("创建新群需要管理员权限");
@@ -19,8 +19,9 @@ export class ChatDirectory {
       this.db.get("removed", m.chat)
     )
       throw Error("来源群不可用");
-    if (!name?.trim() || name.length > 55 || people.length > 16)
-      throw Error("请指定 55 字以内的群名和至多 16 位成员");
+    if (description?.length > 100) throw Error("群描述最长 100 字");
+    if (!name?.trim() || name.length > 100 || people.length > 16)
+      throw Error("请指定 100 字以内的群名和至多 16 位成员");
     const route = this.db.get("route", m.chat, "main");
     if (
       route !== "main" &&
@@ -37,6 +38,7 @@ export class ChatDirectory {
       name,
       people,
       topic,
+      description,
       copy,
       route,
       strict: this.engine.models.route(m.chat).strict,
@@ -75,6 +77,7 @@ export class ChatDirectory {
         row.people,
         row.topic,
         row.uuid,
+        row.description,
       );
       if (!group?.chat_id || group.chat_id === row.chat)
         throw Error("没有收到有效的新群标识");

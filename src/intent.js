@@ -7,6 +7,7 @@ const hints = {
   read_page: /知识|笔记|手册|文档|查阅|页面|page/i,
   files: /附件|文件|目录|表格|列表|csv|file|list/i,
   read_file: /附件|文件|表格|读取|csv|file|read/i,
+  count_tokens: /token|词元|分词数/i,
   tasks: /提醒|任务|定时|计划|job|schedule|task/i,
   read_doc: /飞书文档|读取.{0,5}文档|docx\/|document/i,
   review: /审查|审阅|审一下|review|pull request|github\.com\/\S+\/pull/i,

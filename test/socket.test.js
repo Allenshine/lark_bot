@@ -81,7 +81,10 @@ test(
     );
     assert.ok(
       responses.every(
-        (x) => x.path.endsWith("/root/reply") && x.body.reply_in_thread,
+        (x, i) =>
+          x.path.endsWith(
+            "/" + (i ? "root" : input.message.message_id) + "/reply",
+          ) && x.body.reply_in_thread,
       ),
     );
     assert.equal(db.list("run")[0].state, "done");

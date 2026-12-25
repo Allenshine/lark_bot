@@ -171,12 +171,8 @@ async function action(e, path, data) {
       };
     }
     case "/api/browser": {
-      const ret = await e.rooms.control(s.sid, data);
-      if (ret.released)
-        e.enqueue(
-          wake(s, "browser", "用户已交回页面控制权，继续未完成的任务。"),
-        );
-      return ret;
+      if (data.kind === "release") return e.releaseBrowser(s);
+      return e.rooms.control(s.sid, data);
     }
     case "/api/knowledge":
       return e.library.save(s.sid, "console", data.name, data.text);

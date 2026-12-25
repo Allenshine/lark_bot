@@ -1,3 +1,5 @@
+import { resource } from "./resources.js";
+import { tokenCount } from "./token-count.js";
 import { readPortion } from "./file-text.js";
 import { chart } from "./insights.js";
 import { z } from "zod";
@@ -50,6 +52,12 @@ export function catalog(engine, run, signal, step, child = false) {
     "读取当前会话的文本、PDF 或 Office 文件，按段读取，从 1 开始",
     { name: str, part: z.number().int().positive().optional() },
     async ({ name, part }) => readPortion(tools, sid, name, part),
+  );
+  add(
+    "count_tokens",
+    "按 o200k_base 计算给定文本或当前会话附件的 token 数",
+    { kind: z.enum(["text", "file"]), value: z.string().min(1).max(32000) },
+    ({ kind, value }) => tokenCount(tools, sid, kind, value),
   );
   add("tasks", "查看当前会话的后台任务", {}, () =>
     jobs
@@ -277,19 +285,25 @@ export function catalog(engine, run, signal, step, child = false) {
     )
       add(
         "browser",
-        "在独立无痕窗口查看公开网页，需要用户操作时选 handoff",
+        "在独立无痕窗口查看公开网页，需要用户操作时选 handoff。用户要求截图时选 screenshot 并原样返回图片引用",
         {
-          action: z.enum(["open", "read", "click", "handoff", "close"]),
+          action: z.enum([
+            "open",
+            "read",
+            "click",
+            "handoff",
+            "close",
+            "screenshot",
+          ]),
           value: z.string(),
         },
         async ({ action, value }) => {
           const data = await rooms.use(sid, action, value);
+          if (action === "screenshot")
+            return resource(engine, run, "browser.png", data);
           if (action === "handoff") {
             run.waiting = true;
-            await engine.delivery.text(
-              run,
-              "请打开本机控制台的「接管浏览器」，完成后点击「交还控制」。",
-            );
+            await engine.requestBrowser(run);
           }
           return data;
         },

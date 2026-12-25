@@ -88,7 +88,7 @@ test("lost progress messages get a replacement on completion without duplicating
   await send("请总结");
   const row = db.list("run")[0];
   assert.equal(row.state, "done");
-  assert.equal(db.get("demo", row.mid).body.header.template, "green");
+  assert.match(db.get("demo", row.mid).body.config.summary.content, /已完成/);
   assert.equal(db.list("demo").filter((x) => x.type === "post").length, 1);
   assert.equal(
     db.list("demo").filter((x) => x.type === "interactive").length,

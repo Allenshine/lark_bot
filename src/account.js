@@ -1,5 +1,11 @@
 import { now } from "./store.js";
-import { cutoff, preference, setPreference, selection } from "./plans.js";
+import {
+  sponsorOf,
+  cutoff,
+  preference,
+  setPreference,
+  selection,
+} from "./plans.js";
 import { prices, charge } from "./insights.js";
 
 const periods = { today: "今天", "7d": "近七天", period: "本月", all: "全部" };
@@ -46,6 +52,7 @@ function display(engine, session, who, range, full) {
     connected: plan.linked,
     personal: plan.enabled,
     enforced: !!engine.db.get("enforce", "all"),
+    inherited: !session.sponsor && !!sponsorOf(engine, session),
     sponsored: session.sponsor === who,
     canSponsor: !session.dm && !session.sponsor && plan.linked && !!plan.model,
   };

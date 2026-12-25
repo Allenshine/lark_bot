@@ -91,41 +91,63 @@ export function progress(
   active = [],
   panel = { view: "default", steps: [] },
 ) {
-  const [label, color] = labels[run.state];
+  const [label] = labels[run.state];
   const elapsed = duration((run.end || Date.now()) - run.start);
   const { steps, view, text, saved } = panel;
-  const failures = steps.filter((x) => x.status === "失败").length;
+  const running = run.state === "running";
+  const failures =
+    steps.filter((x) => x.status === "失败").length +
+    (run.childErrors || []).length;
   const title = [
     triggers[run.source],
-    label,
+    run.mainStopped && running ? "⏹ 主任务已中断" : label,
     run.activeChildren ? "👾 " + run.activeChildren + " 个子任务" : "",
     failures ? "❌ " + failures + " 次失败" : "",
     jobCounts(active),
   ]
     .filter(Boolean)
     .join(" · ");
-  const lines = [md("**" + safe(clip(run.title, 140)) + "**")];
-  const running = run.state === "running";
-  if (running && run.status) lines.push(md(safe(run.status)));
-  if (running && run.draft) lines.push(md("正在生成 · " + safe(run.draft)));
-  if (run.error) lines.push(md(safe(run.error)));
-  if (steps.length) {
-    const caption = running
-      ? "🔧 " + steps.length + " · " + steps.at(-1).label
-      : "执行记录 · " + steps.length + " 次调用";
-    lines.push(fold(clip(caption, 90) + " · " + elapsed, stepList(steps)));
-  } else if (run.steps.length) {
-    lines.push(
-      fold(
-        "执行记录 · " + run.steps.length + " 步 · " + elapsed,
-        run.steps
+  const lines = [];
+  const summary = [
+    safe(clip(run.title, 140)),
+    [
+      run.model,
+      run.effort === "auto" ? "" : run.effort,
+      elapsed,
+      run.tokens ? run.tokens + " tokens" : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    running && run.status && safe(run.status),
+    running && run.draft && safe(run.draft),
+    steps.length
+      ? stepList(steps)
+      : run.steps
           .slice(-12)
           .reverse()
           .map((x) => "- " + safe(clip(x, 90)))
           .join("\n"),
-      ),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const caption = steps.length
+    ? "🔧 " + steps.length + " · " + steps.at(-1).label
+    : "执行记录 · " + elapsed;
+  const record = fold(clip(caption, 64), summary);
+  if (run.error) lines.push(md(safe(run.error)));
+  if (running && run.status?.includes("重试")) lines.push(md(safe(run.status)));
+  for (const child of run.children || [])
+    if (child.active)
+      lines.push(
+        fold(
+          "分析中 · " + safe(clip(child.question, 54)),
+          child.status || "准备中",
+        ),
+      );
+  for (const failed of run.childErrors || [])
+    lines.push(
+      fold("分支出错 · " + safe(clip(failed.question, 54)), safe(failed.error)),
     );
-  }
   if (active.length)
     lines.push(
       fold(
@@ -173,7 +195,11 @@ export function progress(
       ),
     );
     if (run.activeChildren)
-      actions.push(button("中断子任务", run.id, "children"));
+      actions.push(
+        run.mainStopped
+          ? button("中断子任务", run.id, "children")
+          : button("中断主任务", run.id, "main"),
+      );
   }
   if (!run.dispatch && ["failed", "stopped"].includes(run.state))
     actions.push(
@@ -184,29 +210,39 @@ export function progress(
         "primary_filled",
       ),
     );
-  lines.push(...buttons(actions));
-  return card(
-    title,
-    color,
-    lines,
-    [
-      run.model,
-      run.effort === "auto" ? "" : run.effort,
-      elapsed,
-      run.tokens ? run.tokens + " tokens" : "",
-    ]
-      .filter(Boolean)
-      .join("  ·  "),
-  );
+  const row = {
+    tag: "column_set",
+    flex_mode: "flow",
+    columns: [
+      record,
+      { ...md("**" + title + "**"), text_size: "notation" },
+      ...actions.map(({ width, ...x }) => ({ ...x, size: "small" })),
+    ].map((x, i) => ({
+      tag: "column",
+      ...(i ? { width: "auto" } : { width: "weighted", weight: 1 }),
+      vertical_align: "top",
+      elements: [x],
+    })),
+  };
+  const result = card(title, "grey", [row, ...lines]);
+  delete result.header;
+  Object.assign(result.body, {
+    vertical_spacing: "4px",
+    padding: "8px 12px 8px 12px",
+  });
+  return result;
 }
 export function modelPicker(session, models) {
-  const choices = (session.models || models)
-    .slice(0, 18)
+  const all = session.models || models;
+  const page =
+    session.page ?? Math.max(0, Math.floor(all.indexOf(session.model) / 12));
+  const choices = all
+    .slice(page * 12, page * 12 + 12)
     .map((m, i) =>
       button(
         m,
         session.id,
-        "model:" + i,
+        "model:" + (page * 12 + i),
         m === session.model ? "primary_filled" : "default",
       ),
     );
@@ -224,6 +260,16 @@ export function modelPicker(session, models) {
     [
       md("当前模型 **" + safe(session.model) + "**"),
       ...buttons(choices),
+      ...(all.length > 12
+        ? buttons([
+            ...(page
+              ? [button("上一页", session.id, "page:" + (page - 1))]
+              : []),
+            ...((page + 1) * 12 < all.length
+              ? [button("下一页", session.id, "page:" + (page + 1))]
+              : []),
+          ])
+        : []),
       { tag: "hr" },
       md("思考强度"),
       ...buttons(levels),
@@ -326,6 +372,66 @@ function workCard(p) {
   return card(title, color, body);
 }
 export function ballot(p) {
+  if (p.kind === "browser")
+    return card(
+      p.state === "done" ? "已交还控制" : "请接管浏览器",
+      p.state === "done" ? "green" : "orange",
+      p.state === "done"
+        ? [md("已通知助手继续任务。")]
+        : [
+            md(
+              "在本机工作台打开「接管浏览器」，完成操作后交还控制。请勿在飞书里发送账号密码或验证码。",
+            ),
+            button(
+              "已完成，交还控制",
+              p.id,
+              "release-browser",
+              "primary_filled",
+            ),
+          ],
+    );
+  if (p.kind === "quick" || p.kind === "mark") {
+    const done = p.state === "done";
+    const rows = buttons(
+      p.options.map((label, n) => {
+        const b = button(
+          label,
+          p.id,
+          "vote:" + n,
+          n === p.selected ? "primary_filled" : "default",
+        );
+        if (done) {
+          b.disabled = true;
+          delete b.behaviors;
+        }
+        return b;
+      }),
+    );
+    if (p.actor)
+      rows.push(
+        md(
+          "<at id=" +
+            p.actor +
+            "></at> 已选择 **" +
+            safe(p.options[p.selected]) +
+            "**",
+        ),
+      );
+    if (p.recent?.length)
+      rows.push(
+        md(
+          p.recent
+            .map((x) => {
+              const person = "<at id=" + x.who + "></at>";
+              return x.response
+                ? safe(x.response).replaceAll("{name}", person)
+                : person + " · " + safe(x.label || x.option);
+            })
+            .join("\n"),
+        ),
+      );
+    return card(p.question, done ? "green" : "blue", rows);
+  }
   if (p.kind === "board") return workCard(p);
   if (p.kind === "dispatch") {
     const state = {
@@ -460,20 +566,51 @@ export function ballot(p) {
   }
   const body = [md(safe(p.question))];
   if (p.kind === "ack") {
-    body.push(
-      md(
-        p.people
-          .map(
-            (x) =>
-              (p.votes[x] ? "✅ " : "⬜ ") +
-              "<at id=" +
-              x +
-              "></at>" +
-              (p.votes[x] && p.votes[x] !== x ? "（代确认）" : ""),
-          )
-          .join("\n"),
-      ),
-    );
+    for (const who of p.people) {
+      const actor = p.votes[who];
+      const row = [
+        md(
+          "<at id=" +
+            who +
+            "></at>" +
+            (actor && actor !== who
+              ? " · 由 <at id=" + actor + "></at> 代确认"
+              : ""),
+        ),
+      ];
+      if (actor || done) row.push(md(actor ? "✅ 已确认" : "未确认"));
+      else {
+        row.push({
+          ...button(
+            p.people.length === 1 ? "我已确认" : "点击确认",
+            p.id,
+            "ack:" + who,
+            "primary_filled",
+          ),
+          size: "small",
+        });
+        if (p.proxy)
+          row.push({
+            ...button("代确认", p.id, "proxy:" + who),
+            size: "small",
+            confirm: {
+              title: plain("代确认"),
+              text: plain("请确认已获该成员授权，卡片会显示代确认人。"),
+            },
+          });
+      }
+      body.push({
+        tag: "column_set",
+        flex_mode: "flow",
+        columns: row.map((x, i) => ({
+          tag: "column",
+          width: "weighted",
+          weight: i ? 1 : 2,
+          vertical_align: "center",
+          elements: [x],
+        })),
+      });
+    }
     const meter = requirements(p);
     body.push(
       { tag: "hr" },
@@ -493,17 +630,6 @@ export function ballot(p) {
           "`",
       ),
     );
-    if (!done) body.push(button("我已确认", p.id, "ack", "primary_filled"));
-    if (!done && p.proxy)
-      body.push(
-        ...buttons(
-          p.people
-            .filter((x) => !p.votes[x])
-            .map((x) =>
-              button("代 " + clip(x, 18) + " 确认", p.id, "proxy:" + x),
-            ),
-        ),
-      );
   } else {
     if (!done)
       body.push(
@@ -587,7 +713,7 @@ function accountCard(p) {
       safe(a.model) +
       "** · " +
       a.source +
-      (a.sponsored ? " · 正在赞助本会话" : ""),
+      (a.sponsored ? " · 正在赞助本会话" : a.inherited ? " · 沿用群赞助" : ""),
   );
   if (p.kind === "usage") {
     const info = a.usage;

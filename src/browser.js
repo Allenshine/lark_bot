@@ -81,6 +81,7 @@ export class Rooms {
       });
     else if (action === "click")
       await p.getByText(arg, { exact: true }).first().click();
+    else if (action === "screenshot") return p.screenshot({ type: "png" });
     else if (action === "handoff") {
       r.manual = true;
       return "已让出控制权，请用户在本机控制台接管。";

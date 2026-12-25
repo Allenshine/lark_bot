@@ -194,11 +194,47 @@ export class Handbook {
               s.name +
               " · v" +
               s.version +
-              (s.error ? "　" + s.error : ""),
+              (s.error ? "　" + s.error : "") +
+              " " +
+              (this.db.get("sourceNote", s.id)?.purpose || ""),
           )
           .join("\n") ||
           "还没有来源。使用 /source git owner/repo/README.md | 名称 导入。",
       );
+    if (kind === "refresh" && (!ref || ref === "all")) {
+      const results = [];
+      for (const item of this.db
+        .list("source", m.sid, -1)
+        .filter((x) => x.active)) {
+        try {
+          results.push(
+            item.name + ((await this.refresh(item)) ? " 已更新" : " 无变化"),
+          );
+        } catch {
+          results.push(item.name + " 同步失败，保留原版本");
+        }
+      }
+      return reply(results.join("\n") || "暂无可刷新的来源");
+    }
+    if (kind === "describe") {
+      const row = this.db.get("source", ref || "");
+      if (!row || row.sid !== m.sid) throw Error("来源不存在");
+      const [, purpose, hint = ""] = arg.split("|").map((s) => s.trim());
+      if (
+        !purpose ||
+        purpose.length > 160 ||
+        hint.length > 320 ||
+        clean(purpose + hint) !== purpose + hint
+      )
+        throw Error("使用 /source describe 编号 | 用途 | 使用提示");
+      this.db.put("sourceNote", row.id, {
+        sid: row.sid,
+        page: row.page,
+        purpose,
+        hint,
+      });
+      return reply("已更新 " + row.name + " 的用途与提示，资料版本不变");
+    }
     if (["refresh", "remove"].includes(kind)) {
       const row = this.db.get("source", ref || "");
       if (!row || row.sid !== m.sid) throw Error("来源不存在");
@@ -208,6 +244,7 @@ export class Handbook {
         );
       this.db.transaction(() => {
         this.db.delete("source", row.id);
+        this.db.delete("sourceNote", row.id);
         this.db.delete("page", row.page);
       });
       return reply("已停止同步并移出目录");

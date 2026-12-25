@@ -1,3 +1,5 @@
+import { deliverMatch } from "./subscriptions.js";
+import { advance } from "./routines.js";
 import { compile, passes } from "./filters.js";
 import { Cron } from "croner";
 import { id, now, hash, clean, clip, uid } from "./store.js";
@@ -110,6 +112,14 @@ export class Jobs {
         now() + Math.min(interval(params.timeout || "7d"), 7 * 86400000);
     } else if (["feed", "event", "hook", "onboard"].includes(kind)) {
       job.match = params.match || "";
+      if (kind === "feed")
+        Object.assign(job, {
+          local: params.local,
+          topic: params.topic,
+          app: params.app,
+          pattern: params.pattern,
+        });
+      if (kind === "event") job.event = params.event || "message";
       job.filter = compile(kind === "hook" ? params.filter : job.match);
       job.source = params.source || chat;
       if (kind === "hook" && !/^[\w-]{1,64}$/.test(job.match))
@@ -139,11 +149,14 @@ export class Jobs {
     )
       throw Error("只能管理当前会话中授权的活动任务");
     if (this.busy.has(item.id)) throw Error("正在执行检查，请稍后再试");
+    if (item.items && ["edit", "time"].includes(action))
+      throw Error("请用 /routine set-item 修改多时段计划");
     if (action === "pause") item.paused = true;
     else if (action === "resume") {
       item.paused = false;
       if (item.kind === "cron")
-        item.due = next(item.cron, this.config.TIME_ZONE);
+        if (item.items) advance(item, this.config.TIME_ZONE);
+        else item.due = next(item.cron, this.config.TIME_ZONE);
     } else if (action === "edit") {
       if (!details?.trim()) throw Error("请输入新任务内容");
       item.prompt = clip(details, 4000);
@@ -158,7 +171,7 @@ export class Jobs {
     this.db.log(item.sid, "job." + action, { id, actor: target.speaker });
     return this.db.put("job", id, item);
   }
-  trigger(j, details = "", end = false) {
+  trigger(j, details = "", end = false, override = {}) {
     const key = j.id + ":" + ++j.seq;
     const item = wake(
       j,
@@ -166,13 +179,17 @@ export class Jobs {
       j.prompt + (details ? "\n" + clip(details, 6000) : ""),
       key,
       {
-        fresh: j.fresh,
+        fresh: j.fresh || j.quota === "personal",
+        quota: j.quota,
+        ...override,
         job: j.id,
         depth: j.depth || 0,
         directReminder: j.direct,
       },
     );
     if (!["clock", "watch", "review", "doc"].includes(j.kind)) delete item.task;
+    const state = this.db.get("watchState", j.id);
+    if (state) item.material = { ...item.material, state };
     this.db.enqueue(item);
     j.lastRun = now();
     if (end) j.active = false;
@@ -181,24 +198,8 @@ export class Jobs {
   }
   observe(input) {
     for (const j of this.active()) {
-      if (!["event", "feed"].includes(j.kind) || input.chat !== j.source)
-        continue;
-      if (j.paused || !passes(j.filter ?? compile(j.match), input)) continue;
-      if (j.kind === "event" && j.sid !== input.sid) continue;
-      const key = j.id + ":" + input.key;
-      if (this.db.get("delivery", key)) continue;
-      this.db.transaction(() => {
-        this.db.put("delivery", key, true);
-        this.trigger(
-          j,
-          JSON.stringify({
-            source: input.sid,
-            from: input.speaker,
-            text: input.text,
-          }),
-          j.kind === "event",
-        );
-      });
+      if (j.kind !== "event" && j.kind !== "feed") continue;
+      deliverMatch(this, j, { event: "message", ...input });
     }
   }
   webhook(slug, payload, externalId = uid()) {
@@ -234,8 +235,20 @@ export class Jobs {
       if (job.kind === "clock")
         return this.db.transaction(() => this.trigger(job, "", true));
       if (job.kind === "cron") {
-        job.due = next(job.cron, this.config.TIME_ZONE);
-        return this.db.transaction(() => this.trigger(job));
+        const current = this.db.get("job", job.id);
+        if (
+          !current?.active ||
+          current.paused ||
+          current.due !== job.due ||
+          current.seq !== job.seq
+        )
+          return;
+        const text = job.prompt;
+        if (job.items) advance(job, this.config.TIME_ZONE);
+        else job.due = next(job.cron, this.config.TIME_ZONE);
+        return this.db.transaction(() =>
+          this.trigger(job, "", false, { text }),
+        );
       }
       if (job.until <= now())
         return this.db.transaction(() => this.trigger(job, "监控已到期", true));

@@ -25,9 +25,22 @@ export function setPreference(engine, who, patch) {
     updated: now(),
   });
 }
-export function selection(engine, session, speaker) {
+export function sponsorOf(engine, session) {
+  if (session.dm) return null;
+  return (
+    session.sponsor ||
+    (session.root && engine.db.get("session", session.chat)?.sponsor) ||
+    null
+  );
+}
+export function selection(engine, session, speaker, quota) {
   const self = preference(engine, speaker);
-  const payer = session.sponsor || (self.enabled ? speaker : "team");
+  const payer =
+    quota === "personal"
+      ? speaker
+      : quota === "team"
+        ? "team"
+        : sponsorOf(engine, session) || (self.enabled ? speaker : "team");
   if (payer !== "team") {
     const p = preference(engine, payer);
     return {
@@ -77,7 +90,7 @@ export function chooseDefault(engine, model) {
 }
 export function pick(engine, session, who) {
   const { enabled, linked, models, model, effort } = preference(engine, who);
-  if ((enabled && linked) || (session.sponsor === who && linked))
+  if ((enabled && linked) || (sponsorOf(engine, session) === who && linked))
     return { personalFor: who, models, model, effort };
   const list = engine.config.MODELS.filter(
     (x) => !isCodex(x) || (session.dm && engine.config.ADMIN_IDS.includes(who)),
@@ -96,16 +109,28 @@ export function updatePicker(engine, p, who, key) {
   const current = pick(engine, session, who);
   if (p.personalFor) {
     if (p.personalFor !== who || current.personalFor !== who) return false;
-  } else if (!engine.admin(who) || session.sponsor) return false;
+  } else if (
+    !engine.admin(who) ||
+    sponsorOf(engine, session) ||
+    current.personalFor
+  )
+    return false;
   p.model = current.model;
   p.effort = current.effort;
   const [kind, value, ...more] = key.split(":");
   if (more.length) return false;
+  if (kind === "page") {
+    if (!/^\d+$/.test(value) || Number(value) * 12 >= p.models.length)
+      return false;
+    p.page = Number(value);
+    return true;
+  }
   if (kind === "model") {
     if (!/^\d+$/.test(value)) return false;
     const m = (p.models || engine.config.MODELS)[+value];
     if (!m || !current.models.includes(m)) return false;
     p.model = m;
+    p.page = Math.floor(Number(value) / 12);
   } else if (
     kind === "effort" &&
     ["auto", "low", "medium", "high"].includes(value)

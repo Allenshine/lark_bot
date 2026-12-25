@@ -1,12 +1,22 @@
 import { prepareDispatch } from "./dispatch.js";
 import { readPortion } from "./file-text.js";
 import { account } from "./account.js";
+import { subscribe, replay, watchEvent, jobState } from "./subscriptions.js";
+import { resource } from "./resources.js";
+import { outgoing } from "./outgoing.js";
+import { tokenCount } from "./token-count.js";
+import { manageRoutine } from "./routines.js";
+import {
+  configureInstructions,
+  sessionSettings,
+} from "./conversation-settings.js";
 import { choices, feedbackTotals } from "./feedback.js";
 import { revisions, compare, printChanges } from "./knowledge-history.js";
 import { issue, invalidate } from "./console-access.js";
 import { reviewFlow } from "./review-flow.js";
 import { rollup, statsText, chart } from "./insights.js";
 import {
+  sponsorOf,
   chooseDefault,
   chooseTeamModel,
   preference,
@@ -42,7 +52,7 @@ const groups = [
   ],
   [
     "管理",
-    "/gateway · /admin · /ops · /keep · /fork · /chat · /send · /wake · /subscribe · /hook · /watch · /doc · /review · /browser · /db · /sql",
+    "/session · /prompt · /listen · /state · /tokens · /image · /reply · /edit · /send-card · /reflux · /gateway · /admin · /ops · /keep · /fork · /chat · /send · /wake · /subscribe · /hook · /watch · /doc · /review · /browser · /db · /sql",
   ],
 ];
 const usage = {
@@ -136,12 +146,10 @@ export async function command(e, m, s) {
           .join("\n\n"),
       );
     case "/clear": {
-      const cancelled = await e.clear(sid, speaker);
-      return reply(
-        "已清空当前会话上下文，取消 " +
-          cancelled +
-          " 个提醒和监听。周期计划、订阅、附件和知识保留。",
-      );
+      const existed = e.hasContext(sid);
+      await e.clear(sid, speaker);
+      await d.reaction(m, existed ? "DONE" : "ThumbsDown");
+      return true;
     }
     case "/stop": {
       const slot = e.runtime.running.get(sid);
@@ -160,12 +168,14 @@ export async function command(e, m, s) {
     }
     case "/debug": {
       const r = db.get("run", db.get("lastRun", sid, ""));
-      return show(
-        "会话诊断",
+      return reply(
         [
-          "会话 `" + sid + "`",
-          "当前身份 `" + speaker + "`",
-          "最近发言人 `" + (s.speaker || "暂无") + "`",
+          "chat_id · `" + sid + "`",
+          "chat_type · " + (m.dm ? "p2p" : "group"),
+          "message_id · `" + m.mid + "`",
+          "sender · `" + speaker + "`",
+          "session · `" + (e.hasContext(sid) ? sid : "none") + "`",
+          "speaker · `" + (s.speaker || "none") + "`",
           "模型 " + selection(e, s, speaker).model,
           "最近一轮 " + (r ? r.id + " · " + r.state : "无"),
           "后台任务 " + jobs.active(sid).length,
@@ -209,6 +219,10 @@ export async function command(e, m, s) {
     case "/ops": {
       admin();
       if (a === "token") return issue(e, m);
+      if (!["revoke", "status"].includes(a))
+        return reply(
+          "发送 /ops token 私下获取工作台登录码，/ops revoke 注销登录，/ops status 查看运行状态。",
+        );
       if (a === "revoke") {
         personal();
         invalidate(e, speaker);
@@ -231,6 +245,12 @@ export async function command(e, m, s) {
           db.list("dead").length,
       );
     }
+    case "/session":
+      admin();
+      return reply(sessionSettings(e, m, a, words.slice(1).join(" ")));
+    case "/prompt":
+      admin();
+      return reply(configureInstructions(e, m, arg));
     case "/name":
       save({ alias: clip(requireText(arg, "/name 会话名称"), 56) });
       return reply("会话名称已更新");
@@ -238,30 +258,38 @@ export async function command(e, m, s) {
       admin();
       if (!s.speaker) throw Error("没有可沿用的发言人");
       e.enqueue(
-        wake(
-          { ...s, speaker: s.speaker },
-          "operator",
-          requireText(arg, "/keep 提示词"),
-          m.key,
-        ),
+        wake(s, "operator", requireText(arg, "/keep 提示词"), m.key, {
+          kind: m.kind,
+          parent: m.parent,
+          mid: m.mid,
+          people: m.people,
+          files: m.files,
+          operator: speaker,
+        }),
       );
       return true;
     case "/model": {
       const picker = pick(e, s, speaker);
+      if (!arg && !picker.personalFor && !isAdmin)
+        return reply(
+          sponsorOf(e, s)
+            ? "当前模型由赞助人选择"
+            : "管理员管理群模型，发送 /agentplan on 后可为个人额度选择模型",
+        );
       if (!arg) {
         if (!picker.models.length) throw Error("此会话没有可用的模型");
         await e.ask(m, { kind: "model", ...picker });
         return true;
       }
-      if (arg === "default") return reply("默认模型 " + e.defaultModel());
       if (a === "default" || !picker.personalFor) admin();
+      if (arg === "default") return reply("默认模型 " + e.defaultModel());
       const value = a === "default" ? arg.slice(7).trim() : arg;
       const available = a === "default" ? config.MODELS : picker.models;
       if (!available.includes(value))
         throw Error("可用模型为 " + available.join("、"));
       if (a === "default") chooseDefault(e, value);
       else if (picker.personalFor) setPreference(e, speaker, { model: value });
-      else if (s.sponsor) throw Error("由赞助人选择模型");
+      else if (sponsorOf(e, s)) throw Error("由赞助人选择模型");
       else chooseTeamModel(e, s, value);
       return reply("已选择 " + value + "，下轮生效");
     }
@@ -270,18 +298,32 @@ export async function command(e, m, s) {
       return true;
     case "/sponsor": {
       if (m.dm) throw Error("私聊请使用 /agentplan on");
-      if (a === "on") {
+      if (a && !["on", "off", "status"].includes(a))
+        throw Error("用法 /sponsor on、off 或 status");
+      if (!a || a === "on") {
         if (!config.personal.has(speaker) || db.get("unbound", speaker))
           throw Error("请先通过 /agentplan bind 检查个人密钥");
-        if (s.sponsor && s.sponsor !== speaker)
+        if (!preference(e, speaker).model)
+          throw Error("没有支持个人密钥的模型");
+        if (s.sponsor && s.sponsor !== speaker && !isAdmin)
           throw Error("请先由原赞助人解除赞助");
         save({ sponsor: speaker });
         return reply("当前会话后续请求将使用你的额度");
       }
       if (a === "off") {
+        if (!s.sponsor)
+          return reply(
+            sponsorOf(e, s)
+              ? "本话题沿用群赞助，请在群主会话使用 /sponsor off。"
+              : "当前会话没有赞助人",
+          );
         if (s.sponsor !== speaker) admin();
         save({ sponsor: null });
-        return reply("已解除赞助");
+        return reply(
+          s.root && db.get("session", s.chat)?.sponsor
+            ? "已解除话题赞助，恢复群级赞助"
+            : "已解除赞助",
+        );
       }
       await account(e, m, "account");
       return true;
@@ -302,11 +344,14 @@ export async function command(e, m, s) {
         return reply(a === "on" ? "已为你的请求启用个人额度" : "个人密钥可用");
       }
       if (a === "off") {
+        if (db.get("enforce", "all"))
+          throw Error("当前要求使用个人额度，暂时不能关闭。");
         setPreference(e, speaker, { personal: false });
         return reply("已切回团队额度");
       }
       if (a === "logout") {
         db.put("unbound", speaker, true);
+
         for (const session of db.list("session", null, -1))
           if (session.sponsor === speaker)
             e.update(session.sid, { sponsor: null });
@@ -314,6 +359,8 @@ export async function command(e, m, s) {
       }
       if (a === "enforce") {
         admin();
+        if (b && !["on", "off"].includes(b))
+          throw Error("使用 /agentplan enforce on 或 off");
         if (["on", "off"].includes(b)) db.put("enforce", "all", b === "on");
         return reply(
           "强制个人额度 " + (db.get("enforce", "all") ? "开启" : "关闭"),
@@ -321,11 +368,16 @@ export async function command(e, m, s) {
       }
       if (a === "announce") {
         admin();
+        if (m.dm) throw Error("请在群内发送公告");
         return show(
           "个人额度设置",
           "请使用 /agentplan bind 检查绑定，再发送 /agentplan on 启用个人额度。请勿在群里发送密钥。",
         );
       }
+      if (a && a !== "status")
+        throw Error(
+          "用法 /agentplan status、bind、on、off、logout、enforce 或 announce",
+        );
       await account(e, m, "account");
       return true;
     }
@@ -471,6 +523,19 @@ export async function command(e, m, s) {
         ),
       );
     case "/routine": {
+      if (
+        [
+          "set",
+          "set-item",
+          "run",
+          "remove",
+          "get",
+          "list",
+          "set-group",
+          "quota",
+        ].includes(a)
+      )
+        return reply(manageRoutine(e, m, arg));
       const fresh = a === "fresh";
       const args = fresh ? words.slice(1) : words;
       if (args.length < 6) throw Error(hint);
@@ -485,17 +550,13 @@ export async function command(e, m, s) {
       return job(jobs.create(m, "event", right, { match: requireText(left) }));
     case "/subscribe": {
       admin();
-      const source = db.get("session", left);
-      if (
-        !source ||
-        source.root ||
-        source.dm ||
-        !last ||
-        !e.allowed(speaker, left)
-      )
-        throw Error(hint);
-      return job(jobs.create(m, "feed", last, { source: left, match: right }));
+      if (a === "rerun") return reply(replay(e, m, b, rest[0]));
+      return job(subscribe(e, m, left, right, last));
     }
+    case "/listen":
+      return job(watchEvent(jobs, m, left, right, last));
+    case "/state":
+      return reply(jobState(db, m, a, b, rest.join(" "), isAdmin));
     case "/hook":
       admin();
       return job(
@@ -838,6 +899,12 @@ export async function command(e, m, s) {
       }
       throw Error(hint);
     }
+    case "/image": {
+      admin();
+      const ref = await resource(e, m, arg, await e.tools.read(sid, arg));
+      await d.rich(m, ref, m.key);
+      return true;
+    }
     case "/browser": {
       personal();
       save({ speaker });
@@ -846,6 +913,14 @@ export async function command(e, m, s) {
         a || "read",
         words.slice(1).join(" "),
       );
+      if (a === "handoff") {
+        await e.requestBrowser(m);
+        return true;
+      }
+      if (a === "screenshot") {
+        await d.rich(m, await resource(e, m, "browser.png", result), m.key);
+        return true;
+      }
       return reply(
         typeof result === "string"
           ? result
@@ -855,16 +930,32 @@ export async function command(e, m, s) {
     case "/chat":
     case "/fork": {
       admin();
+      if (cmd === "/chat" && a === "link") {
+        const target = m.dm ? b : chat;
+        const period = (m.dm ? rest[0] : b) || "permanently";
+        const s = db.get("session", target || "");
+        if (
+          !s ||
+          s.dm ||
+          s.root ||
+          db.get("removed", target) ||
+          !e.allowed(speaker, target) ||
+          !["week", "year", "permanently"].includes(period)
+        )
+          throw Error("请指定已接入的群，期限可选 week、year、permanently");
+        return reply(await e.port.share(target, period));
+      }
       const people = [...new Set([speaker, ...members(arg, m)])];
 
       const topic = a === "topic";
       const name = requireText(
-        (topic ? arg.slice(5) : arg).replace(/(?:^|\s)@[^\s]+/g, "").trim(),
+        (topic ? left.slice(5) : left).replace(/(?:^|\s)@[^\s]+/g, "").trim(),
         cmd + " 新群名称",
       );
       const row = await e.directory.make(m, name, people, {
         topic,
         copy: cmd === "/fork",
+        description: right,
       });
       return reply(
         "已创建 " +
@@ -875,26 +966,28 @@ export async function command(e, m, s) {
     }
     case "/wake":
       return prepareDispatch(e, m, arg);
-    case "/send": {
-      admin();
-      const dest = db.get("session", a || "");
-      if (!dest || dest.dm || !e.allowed(speaker, dest.chat))
-        throw Error("请选择已接入的群会话");
-      const mode = /^\[(none|reply|reaction|reply,reaction)\]$/.exec(
-        b || "",
-      )?.[1];
-      const body = requireText(
-        words.slice(mode ? 2 : 1).join(" "),
-        "/send 目标会话 消息",
+    case "/tokens": {
+      const r = await tokenCount(
+        e.tools,
+        sid,
+        a,
+        arg.slice(a?.length || 0).trim(),
       );
-      await d.text(dest, body, m.key + "relay", {
-        ...s,
-        speaker,
-        reply: mode ? mode.includes("reply") : true,
-        reaction: mode ? mode.includes("reaction") : true,
-      });
-      return reply("已发送。回流设置 " + (mode || "reply,reaction"));
+      return reply(
+        r.tokens +
+          " tokens · " +
+          r.characters +
+          " 个字符 · " +
+          r.encoding +
+          "（计费按实际模型返回值）",
+      );
     }
+    case "/send":
+    case "/send-card":
+    case "/reply":
+    case "/edit":
+    case "/reflux":
+      return reply(await outgoing(e, m, cmd, arg));
     default:
       return false;
   }

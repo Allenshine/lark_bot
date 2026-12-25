@@ -3,11 +3,13 @@ import { wake } from "./jobs.js";
 
 function resolveTarget(engine, source, name) {
   const { db } = engine;
-  const exact = db.get("session", name);
-  if (exact) return exact;
+  const label = db.get("nickname", name);
+  if (label) return db.get("session", label.sid);
   const routine = db.get("job", name);
   if (routine?.kind === "cron" && routine.active)
     return db.get("session", routine.sid);
+  const exact = db.get("session", name);
+  if (exact) return exact;
   const found = db
     .list("session", null, -1)
     .filter(

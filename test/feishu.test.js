@@ -153,6 +153,7 @@ test("card payloads have callback values, bounded size and correct state transit
     const actions = data.body.elements
       .flatMap((x) => x.columns || [])
       .flatMap((c) => c.elements)
+      .filter((b) => b.tag === "button")
       .map((b) => b.behaviors[0].value.key);
     assert.ok(actions.includes("details"));
     assert.equal(actions.includes("handover"), state !== "running");
@@ -169,7 +170,11 @@ test("card payloads have callback values, bounded size and correct state transit
     question: "可以吗",
   });
   assert.equal(card.schema, "2.0");
-  assert.equal(card.body.elements.at(-1).behaviors[0].value.ref, "p");
+  assert.equal(
+    card.body.elements.find((x) => x.tag === "column_set").columns[1]
+      .elements[0].behaviors[0].value.ref,
+    "p",
+  );
   assert.equal(
     modelPicker({ id: "m", model: "one" }, ["one"]).config.update_multi,
     true,
