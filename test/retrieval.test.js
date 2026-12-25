@@ -120,3 +120,26 @@ test("older chat requests are searchable only for the correct conversation, are 
   assert.equal(recall(db, run, query), undefined);
   assert.equal(engine.hasContext(run.sid), false);
 });
+test("first-person recall omits the previous speaker's answer, summary and broad history tool while keeping normal chat shared", async (t) => {
+  const calls = [];
+  const { db, send } = await fixture(t, async (ctx) => {
+    calls.push({
+      messages: structuredClone(ctx.messages),
+      tools: ctx.functions.map((f) => f.name),
+    });
+    return response("first reply");
+  });
+  await send("青藤项目地点定在松林厅", { user: "owner" });
+  await send("青藤项目地点定在落霞厅", { user: "guest" });
+  db.put("summary", "team", "压缩内容有松林厅");
+  await send("我之前定的青藤项目地点是哪里？", { user: "guest" });
+  const own = calls.at(-1);
+  assert.match(JSON.stringify(own.messages), /落霞厅/);
+  assert.doesNotMatch(JSON.stringify(own.messages), /松林厅|first reply/);
+  assert.ok(!own.tools.includes("history"));
+  await send("我们之前都说了什么？");
+  const group = calls.at(-1);
+  assert.match(JSON.stringify(group.messages), /松林厅/);
+  assert.match(JSON.stringify(group.messages), /落霞厅/);
+  assert.ok(group.tools.includes("history"));
+});

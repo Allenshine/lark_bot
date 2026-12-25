@@ -71,26 +71,43 @@ const general = new Set([
   "怎么",
   "哪里",
 ]);
+export function asksOwnPast(query) {
+  return (
+    /我(?:之前|上次|刚才|刚刚|说过|提过|当时|曾经|原先|先前|以前)|(?:上次|刚才|之前|以前|当时)我/.test(
+      query,
+    ) &&
+    /[?？]|哪里|什么|多少|怎么|谁|哪个|哪天|记得|回顾|回忆|复述|找出|找一下|查一下|吗/.test(
+      query,
+    ) &&
+    !/其他人|别人|大家|我们|对比|别的成员/.test(query)
+  );
+}
 export function recall(db, run, query) {
   if (run.fresh || run.review || run.story || run.source !== "chat") return;
   const keys = terms(query.slice(0, 300), true).filter(
     (x) => x.length >= 2 && !general.has(x),
   );
-  if (!keys.length) return;
+  const own = asksOwnPast(query);
+  if (!keys.length && !own) return;
   const old = db.get("recall", run.sid, []);
   const recent = db.get("history", run.sid, []).map(request).filter(Boolean);
   const personal =
-    /我(?:的|之前|上次|刚才|说|提|当时|定)|上次我|我曾|我让/.test(query);
+    own || /我(?:的|之前|上次|刚才|说|提|当时|定)|上次我|我曾|我让/.test(query);
   const aboutPast =
     personal || /此前|之前|上次|提到|原来|还记得|先前|讨论过|前面/.test(query);
   if (!old.length && !aboutPast) return;
   const candidates = [...old, ...recent].reverse().flatMap((row, i) => {
     if (personal && row.speaker !== run.speaker) return [];
+    if (own && row.text.trim() === query.trim()) return [];
     const hay = row.text.toLowerCase();
     const score = keys
       .filter((k) => hay.includes(k))
       .reduce((sum, k) => sum + k.length, 0);
-    if (score < (aboutPast ? 2 : 6)) return [];
+    if (
+      score < (aboutPast ? 2 : 6) &&
+      !(own && /我(?:刚才|刚刚|上次)说(?:了)?什么/.test(query))
+    )
+      return [];
     return [{ i, score, row }];
   });
   const matches = candidates

@@ -1,5 +1,5 @@
 import { TopicText } from "./topic-text.js";
-import { compact, recall } from "./recall.js";
+import { compact, recall, asksOwnPast } from "./recall.js";
 import { retrieve, labelSources, modelContext } from "./retrieval.js";
 import { supplements } from "./conversation-settings.js";
 import { withReceipts } from "./relay-context.js";
@@ -20,6 +20,13 @@ const guide = `你是飞书中的团队协作助手，使用提问者的语言�
 仅使用列表里提供的函数，工具调用失败后说明具体影响。需要并行分析互不依赖的材料时可使用 parallel。`;
 
 function context(engine, run, input) {
+  const ownPast =
+    !input.child &&
+    run.source === "chat" &&
+    !run.story &&
+    !run.review &&
+    !run.fresh &&
+    asksOwnPast(input.text || "");
   const facts = retrieve(engine, run, input.text || "");
   if (!input.child) {
     run.sources = facts.references?.map((r) => r.source) || [];
@@ -44,7 +51,9 @@ function context(engine, run, input) {
       actor: engine.admin(run.speaker) ? "管理员" : "普通成员",
       ...facts,
       recollections: recall(engine.db, run, input.text || ""),
-      summary: run.fresh ? "" : engine.db.get("summary", run.sid, ""),
+      ownPast: ownPast || undefined,
+      summary:
+        run.fresh || ownPast ? "" : engine.db.get("summary", run.sid, ""),
     })
   );
 }
@@ -371,19 +380,25 @@ export class Runtime {
       if (!child && run.waiting) return "";
       signal.throwIfAborted();
       if (!child) await this.absorb(slot);
-      const issue = modelContext(messages).versionIssue;
-      if (issue) return issue;
+      const { versionIssue, ownPast } = modelContext(messages);
+      if (versionIssue) return versionIssue;
+      const current = ownPast
+        ? messages.findLastIndex((m) => m.role === "user")
+        : -1;
       limit(engine, run);
       if (!child) delete run.draft;
       const cwd = await engine.tools.folder(run.sid);
       signal.throwIfAborted();
       const result = await engine.models.respond({
         run,
-        messages,
+        messages:
+          current > 0 ? [messages[0], ...messages.slice(current)] : messages,
         files,
         signal,
         step,
-        functions: kit.definitions,
+        functions: ownPast
+          ? kit.definitions.filter((tool) => tool.name !== "history")
+          : kit.definitions,
         cwd,
         onText: child
           ? undefined

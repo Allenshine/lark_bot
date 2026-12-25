@@ -121,6 +121,8 @@ test("the compact model recalls different participants' decisions after seventy 
   for (const [user, expected, other] of [
     ["owner", /白鹭厅/, /海鸥厅/],
     ["guest", /海鸥厅/, /白鹭厅/],
+    ["owner", /白鹭厅/, /海鸥厅/],
+    ["guest", /海鸥厅/, /白鹭厅/],
   ]) {
     await send("我之前定的青藤项目验收地点是哪里？", { user });
     const r = db.list("run")[0];
