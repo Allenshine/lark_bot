@@ -180,3 +180,35 @@ test("card payloads have callback values, bounded size and correct state transit
     true,
   );
 });
+test("attachment access denial never retries via bot-owned endpoints or exposes message identifiers", async () => {
+  const urls = [];
+  const api = new Feishu({}, async (raw) => {
+    urls.push(new URL(raw).pathname);
+    if (raw.includes("/resources/"))
+      return Response.json(
+        { code: 99991672, msg: "sensitive platform detail" },
+        { status: 400 },
+      );
+    if (raw.endsWith("/files"))
+      return Response.json({ code: 0, data: { file_key: "fixture" } });
+    if (raw.endsWith("/files/fixture")) return new Response("payload");
+    throw Error("wrong endpoint");
+  });
+  api.token = "fixture";
+  api.expiry = Date.now() + 30000;
+  await assert.rejects(
+    api.download("private-message", { kind: "file", key: "private-key" }),
+    (e) => {
+      assert.equal(e.feishuCode, 99991672);
+      assert.doesNotMatch(e.message, /sensitive|private-/);
+      assert.match(e.message, /im:message:readonly/);
+      return true;
+    },
+  );
+  assert.equal(urls.length, 1);
+  assert.deepEqual(await api.verifyUpload("test.txt", Buffer.from("payload")), {
+    kind: "file",
+    bytes: 7,
+    identical: true,
+  });
+});

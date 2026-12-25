@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { Feishu } from "../src/feishu.js";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -32,6 +34,48 @@ async function request(route, body) {
 }
 async function execute() {
   switch (cmd) {
+    case "check-read": {
+      if (sid || rest.length)
+        throw Error("本检查只读取配置创建者的私聊验收卡，无需传参");
+      const owners = (process.env.ADMIN_IDS || "")
+        .split(",")
+        .map((x) => x.trim());
+      if (!owners[0] || owners.length !== 1)
+        throw Error("需要唯一的配置管理员");
+      const database = new DatabaseSync(
+        resolve(liveDirectory(process.env), "state.sqlite"),
+        { readOnly: true },
+      );
+      let card;
+      try {
+        const row = database
+          .prepare(
+            "SELECT body FROM objects WHERE category='probe' AND json_extract(body,'$.dm')=1 AND json_extract(body,'$.owner')=? ORDER BY updated DESC LIMIT 1",
+          )
+          .get(owners[0]);
+        card = row && JSON.parse(row.body);
+      } finally {
+        database.close();
+      }
+      if (!card?.mid || !card.chat) throw Error("请先完成私聊验收卡发送");
+      const api = new Feishu(process.env);
+      try {
+        const result = await api.request(
+          "/im/v1/messages/" + encodeURIComponent(card.mid),
+        );
+        return {
+          readable: !!result.items?.some(
+            (x) =>
+              x.message_id === card.mid &&
+              x.chat_id === card.chat &&
+              !x.deleted &&
+              x.body?.content,
+          ),
+        };
+      } catch (e) {
+        return { readable: false, code: e.feishuCode || "unavailable" };
+      }
+    }
     case "diagnostics":
       return request("/api/ops/diagnostics");
     case "check":
@@ -69,7 +113,7 @@ async function execute() {
     }
     default:
       throw Error(
-        "用法 npm run ops -- diagnostics | health | sessions | jobs | usage | nodes | runs | queue | dead | trace [会话] [搜索词] | wake 会话 消息 | stop 会话 | cancel 会话 任务 | retry 会话 轮次 | replay 事件",
+        "用法 npm run ops -- diagnostics | check-read | check --to-owner | health | sessions | jobs | usage | nodes | runs | queue | dead | trace [会话] [搜索词] | wake 会话 消息 | stop 会话 | cancel 会话 任务 | retry 会话 轮次 | replay 事件",
       );
   }
 }

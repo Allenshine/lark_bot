@@ -85,3 +85,8 @@ WORKER_KEYS={"blue":"NODE_SECRET_BLUE","green":"NODE_SECRET_GREEN"}
 普通群聊共享一份历史。话题按根消息分开。普通引用不会创建新话题。使用 `/routine set fresh` 或个人额度执行的计划每次从空白历史开始，不能调用对话历史工具。任务与同一聊天里的手动提问分别排队，并使用独立的进度卡、停止按钮和重试状态。相同计划的各轮顺序执行，仍受主机总并发数限制。`/clear` 会中断当前会话正在执行的任务和独立计划，但保留之后的周期触发。
 
 提问时，助手会从当前会话的知识、授权项目和明确共享给话题的资料中检索，在对话回复下方列出相关片段的出处。这些片段供模型参考，不能保证回答无误。用 `npm run test:grounding` 在本机模型上复验同名常量、不同群、普通成员追问及未授权会话。
+## 消息和资源权限诊断
+
+执行 `npm run ops -- check-read`，只读检查初始管理员最近一张私聊验收卡，不发送新消息，不打印内容或标识。返回 `readable: true` 只表示本次读到原卡。用户上传的文件还需独立验证。当前台提示 99991672 时，可在[飞书开放平台](https://open.feishu.cn/app)选择当前应用，核对权限管理中的 `im:message:readonly`，确认范围后按正常流程发布。只授权基础收发的用户可以继续使用文字对话。
+
+`im:resource` 允许的机器人自有上传资源读回与[读取消息资源](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-resource/get)使用不同接口。`verifyUpload` 仅核验本次调用刚上传的内容。用户附件读取失败时保留明确错误，绝不把外部传入的资源键交给应用自有下载接口。

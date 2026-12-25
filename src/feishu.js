@@ -86,15 +86,24 @@ export class Feishu {
         continue;
       }
       if (!res.ok || json.code) {
+        const denied =
+          json.code === 99991672 &&
+          path.startsWith("/im/v1/messages") &&
+          method === "GET";
         const error = Error(
-          "飞书 " +
-            method +
-            " " +
-            path.split("?")[0] +
-            " (" +
-            (json.code || res.status) +
-            ") " +
-            clean(json.msg || "请求失败"),
+          denied
+            ? (path.includes("/resources/")
+                ? "无法下载消息附件。"
+                : "无法读取消息原文。") +
+                "飞书应用缺少消息读取权限（99991672）。请管理员在开放平台核对 im:message:readonly 并发布，或直接粘贴必要文字。"
+            : "飞书 " +
+                method +
+                " " +
+                path.split("?")[0] +
+                " (" +
+                (json.code || res.status) +
+                ") " +
+                clean(json.msg || "请求失败"),
         );
         error.feishuCode = json.code;
         throw error;
@@ -265,6 +274,24 @@ export class Feishu {
       true,
       true,
     );
+  }
+  // Only for keys returned directly by our own upload, never for inbound resource keys.
+  async verifyUpload(name, bytes, image = false) {
+    const result = await this.upload(name, bytes, image);
+    const key = image ? result.image_key : result.file_key;
+    if (!key) throw Error("飞书没有返回资源标识");
+    const content = await this.request(
+      "/im/v1/" + (image ? "images" : "files") + "/" + enc(key),
+      "GET",
+      undefined,
+      true,
+      true,
+    );
+    return {
+      kind: image ? "image" : "file",
+      bytes: content.length,
+      identical: content.equals(bytes),
+    };
   }
   async upload(name, bytes, image = false) {
     const form = new FormData();
