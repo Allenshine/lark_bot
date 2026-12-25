@@ -376,6 +376,7 @@ export class Engine {
       this.port.cache?.delete(chat);
       if (type === "left") {
         this.welcome.leave(chat);
+        this.runtime.topics.leave(chat);
         this.db.run(
           "DELETE FROM objects WHERE category='relayContext' AND (scope=? OR instr(scope,?||'/')=1)",
           chat,
@@ -814,6 +815,7 @@ export class Engine {
   }
   async resetState(sid, actor) {
     const { db } = this;
+    this.runtime.topics.forget(sid);
     const lanes = db.list("executionLane", sid, -1);
     const lastCards = [sid, ...lanes.map((x) => x.key)]
       .map((k) => db.get("lastCard", k))

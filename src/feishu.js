@@ -106,6 +106,9 @@ export class Feishu {
                 clean(json.msg || "请求失败"),
         );
         error.feishuCode = json.code;
+        error.transient =
+          !denied &&
+          (res.status === 429 || res.status >= 500 || json.code === 99991400);
         throw error;
       }
       return json.data ?? json;
@@ -260,6 +263,8 @@ export class Feishu {
         text: clip(redactAccess(content.text), 2500),
         time: Number(m.create_time) || undefined,
         mid: m.message_id,
+        chat: m.chat_id,
+        kind: m.msg_type,
         bot: m.sender?.id === this.bot,
         sender: m.sender?.id,
         files: content.files.map((f) => ({ ...f, mid: m.message_id })),

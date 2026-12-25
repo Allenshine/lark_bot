@@ -1,3 +1,4 @@
+import { TopicText } from "./topic-text.js";
 import { compact, recall } from "./recall.js";
 import { retrieve, labelSources, modelContext } from "./retrieval.js";
 import { supplements } from "./conversation-settings.js";
@@ -193,6 +194,7 @@ export class Runtime {
   constructor(engine) {
     this.engine = engine;
     this.running = new Map();
+    this.topics = new TopicText();
   }
   stopMain(sid) {
     const slot = this.running.get(sid);
@@ -268,11 +270,12 @@ export class Runtime {
       ].filter(Boolean),
     );
     if (input.kind !== "merge_forward") ids.delete(input.mid);
+    this.topics.seed(input);
     const quotes = [];
     for (const key of ids) {
       const rows = await delivery.soft(input.sid, async () => {
         try {
-          return await port.quote(key);
+          return await this.topics.read(input, key, () => port.quote(key));
         } catch (error) {
           if (error.feishuCode === 99991672) {
             const prior = historyQuote(this.engine.db, input, key);
@@ -291,6 +294,10 @@ export class Runtime {
           root: key === input.root,
           authorIsBot: !proxy && !!entry.bot,
           ...(entry.history ? { fromHistory: true } : {}),
+          ...(entry.cached ? { cached: true } : {}),
+          ...(entry.stale
+            ? { warning: "话题首条消息刷新失败，以下是先前内容，可能已变更。" }
+            : {}),
           created: entry.time,
         });
         input.files = [...(input.files || []), ...entry.files];
