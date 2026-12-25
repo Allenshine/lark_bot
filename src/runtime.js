@@ -1,5 +1,5 @@
 import { compact, recall } from "./recall.js";
-import { retrieve, labelSources } from "./retrieval.js";
+import { retrieve, labelSources, modelContext } from "./retrieval.js";
 import { supplements } from "./conversation-settings.js";
 import { withReceipts } from "./relay-context.js";
 import { invite } from "./feedback.js";
@@ -364,6 +364,8 @@ export class Runtime {
       if (!child && run.waiting) return "";
       signal.throwIfAborted();
       if (!child) await this.absorb(slot);
+      const issue = modelContext(messages).versionIssue;
+      if (issue) return issue;
       limit(engine, run);
       if (!child) delete run.draft;
       const cwd = await engine.tools.folder(run.sid);

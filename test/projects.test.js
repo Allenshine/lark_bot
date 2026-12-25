@@ -86,3 +86,87 @@ test("read tools and project commands share access for allowed roles without inh
   assert.deepEqual(p.list("team"), []);
   assert.equal(db.first("select count(*) n from project_hits").n, 0);
 });
+import { branchTips, snapshots } from "../scripts/project.js";
+import { projectCommand } from "../src/projects.js";
+import { modelContext } from "../src/retrieval.js";
+import { response } from "./fixtures.js";
+
+test("project versions use committed local refs, collapse shared ancestors, and isolate commands, roles and follow-ups", async (t) => {
+  const turns = [];
+  const { engine, send, db, config } = await fixture(
+    t,
+    async ({ messages }) => {
+      turns.push(modelContext(messages));
+      return response("ok");
+    },
+  );
+  const dir = join(config.root, "orchard");
+  mkdirSync(dir);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  const commit = (day) => {
+    writeFileSync(join(dir, "fruit.js"), "const pickingDay = " + day + ";");
+    git("add", "fruit.js");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=fixture@example.org",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "test",
+    );
+  };
+  commit(11);
+  git("branch", "release");
+  const old = git("rev-parse", "HEAD");
+  commit(24);
+  git("switch", "-q", "release");
+  const tips = branchTips(dir, ["main", "release"], 2);
+  assert.deepEqual(
+    tips.map((v) => v.refs),
+    [["main"], ["main~1", "release"]],
+  );
+  assert.throws(() => branchTips(dir, ["../bad"], 1));
+  assert.throws(() => branchTips(dir, ["main"], 11));
+  assert.throws(() => branchTips(dir, ["main", "gone"]));
+  const p = engine.projects;
+  const o = { root: "topic", thread: "1", user: "guest" };
+  await send("/context", o);
+  const data = {
+    name: "orchard",
+    scopes: ["team/topic"],
+    revisions: snapshots(dir, ["fruit.js"], tips),
+  };
+  p.install(data);
+  const query = (arg) => projectCommand(p, "team/topic", arg);
+  assert.match(query("history orchard"), /main~1, release/);
+  assert.match(query("read orchard fruit.js"), /24;/);
+  assert.match(query("read orchard@" + old.slice(0, 8) + " fruit.js"), /11;/);
+  assert.match(query("search orchard@main~1 pickingDay"), /11;/);
+  assert.match(
+    query("diff orchard release main fruit.js"),
+    /-1 const pickingDay = 11;[\s\S]*\+1 const pickingDay = 24;/,
+  );
+  assert.throws(() => query("read orchard@bad fruit.js"));
+  assert.throws(() => projectCommand(p, "team", "history orchard"));
+  assert.equal(p.search("team/else", "orchard@release pickingDay").length, 0);
+  await send("请查 orchard@release 的 pickingDay", o);
+  await send("那 pickingDay 呢？", o);
+  assert.equal(turns.length, 2);
+  for (const ctx of turns) {
+    assert.match(ctx.references[0].excerpt, /11;/);
+    assert.doesNotMatch(JSON.stringify(ctx.references), /24;/);
+  }
+  await send("查询 orchard@invalid 的 pickingDay", o);
+  assert.equal(turns.length, 2);
+  assert.match(db.list("run")[0].answer, /无法确定/);
+  p.install({ ...data, revisions: data.revisions.slice(0, 1) });
+  assert.throws(() => query("read orchard@release fruit.js"));
+  assert.equal(db.first("SELECT COUNT(*) n FROM project_files").n, 1);
+  p.remove("orchard");
+  assert.equal(db.first("SELECT COUNT(*) n FROM project_hits").n, 0);
+});

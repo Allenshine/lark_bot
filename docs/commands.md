@@ -225,12 +225,19 @@
 
 ```bash
 PROJECT_SCOPES='chat_a,chat_b/*,chat_c/root_id' PROJECT_DESCRIPTION='果园服务和采摘手册' PROJECT_REF=HEAD npm run project -- import orchard ./orchard src docs README.md
+PROJECT_SCOPES='chat_a' PROJECT_BRANCHES='main,release' PROJECT_DEPTH=2 npm run project -- import orchard ./orchard src docs
 npm run project -- remove orchard
 ```
 
 重新导入同名项目会原子替换内容与授权名单。使用已核对的提交或分支，导入后不会自动跟随分支移动。上限为每次 3000 份文件、合计 16 MiB、单文件 256 KiB。仅收录支持的源码与文档类型，跳过软链接、隐藏目录、部分配置、凭据格式和超长行。导入前仍应人工检查资料范围，避免包含密钥、隐私或未授权代码。导入内容进入本地数据库。当前会话的所有获准成员与所选模型服务都可能接触相关片段。撤销授权后停止新检索，已发送消息、对话历史和备份不会被远程撤回。
 
+多版本导入只查看显式指定的本地分支，第一项是默认分支。每个分支默认只导入最新提交。设定深度 2 会同时授权上一代提交中的相应目录，包括后来已删除的内容。沿第一父提交最多回溯 10 层（含最新提交），最多 8 个分支。所有版本共享容量上限。不同版本共用同一份授权名单。分支名使用英文字母、数字、点、斜线、短横线和下划线，以字母或数字开头。
+
 - `/project list` 查看版本与用途。
+- `/project history orchard` 查看可读提交以及分支别名。
+- `/project search orchard@release pickingDay` 或直接问「orchard@release 的 pickingDay 是多少？」。也可使用至少 8 位的唯一提交前缀。
+- `/project read orchard@main~1 src/garden.ts` 读取上一代已导入版本。
+- `/project diff orchard release main src/garden.ts` 对比两边均可读的同一路径。
 - `/project search pickingDay` 查代码符号或中文关键词。结果含提交、路径、起始行与摘录。
 - `/project read orchard src/garden.ts 10` 从第 10 行开始读取。无法读取工作区改动和未导入文件。
 ## 查看会话范围与长对话

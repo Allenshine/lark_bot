@@ -1,4 +1,5 @@
 import { clean, clip } from "./store.js";
+import { changes, printChanges } from "./knowledge-history.js";
 import { terms } from "./search-index.js";
 
 const validName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
@@ -51,11 +52,12 @@ export class Projects {
             (s.endsWith("/*") && s.slice(0, -2) === sid.split("/")[0]),
         ),
       )
-      .map(({ name, commit, count, description }) => ({
+      .map(({ name, commit, count, description, versions }) => ({
         name,
         commit,
         count,
         description,
+        versions,
       }));
   }
   remove(name) {
@@ -63,15 +65,24 @@ export class Projects {
     db.transaction(() => this.drop(name));
   }
   drop(name) {
-    this.db.run("DELETE FROM project_hits WHERE project=?", name);
-    this.db.run("DELETE FROM project_files WHERE project=?", name);
+    const previous = this.db.get("project", name);
+    for (const key of [
+      name,
+      ...(previous?.versions || []).map((v) => name + "@" + v.commit),
+    ]) {
+      this.db.run("DELETE FROM project_hits WHERE project=?", key);
+      this.db.run("DELETE FROM project_files WHERE project=?", key);
+    }
     this.db.delete("project", name);
   }
-  install({ name, description = "", commit, scopes, files }) {
+  install({ name, description = "", commit, scopes, files, revisions }) {
+    const snapshots = revisions ?? [{ commit, files, refs: [] }];
     if (
       !validName.test(name) ||
-      !/^[\da-f]{40,64}$/.test(commit) ||
-      !files.size
+      !snapshots.length ||
+      snapshots.some(
+        (v) => !/^[\da-f]{40,64}$/.test(v.commit) || !v.files?.size,
+      )
     )
       throw Error("检查项目名、提交和可读文件");
     if (
@@ -86,45 +97,103 @@ export class Projects {
     )
       throw Error("请指定已有会话，只有群可连同话题一起授权");
     const db = this.db;
+    const versions = snapshots.map((v) => ({
+      commit: v.commit,
+      count: v.files.size,
+      refs: v.refs,
+    }));
     const meta = {
       name,
-      commit,
-      count: files.size,
+      commit: versions[0].commit,
+      count: versions[0].count,
+      versions,
       scopes: [...new Set(scopes)],
       description: clean(description, 250),
     };
     db.transaction(() => {
       this.drop(name);
       const add = db.db.prepare("INSERT INTO project_hits VALUES (?,?,?,?,?)");
-      for (const [path, text] of files) {
-        db.run("INSERT INTO project_files VALUES (?,?,?)", name, path, text);
-        const title = tokens(path);
-        for (const block of blocks(text)) {
-          const keys = new Set([...title, ...tokens(block.text)]);
-          for (const term of keys)
-            add.run(name, term, path, block.line, title.includes(term) ? 3 : 1);
+      for (const revision of snapshots) {
+        const key = name + "@" + revision.commit;
+        for (const [path, text] of revision.files) {
+          db.run("INSERT INTO project_files VALUES (?,?,?)", key, path, text);
+          const title = tokens(path);
+          for (const block of blocks(text)) {
+            const keys = new Set([...title, ...tokens(block.text)]);
+            for (const term of keys)
+              add.run(
+                key,
+                term,
+                path,
+                block.line,
+                title.includes(term) ? 3 : 1,
+              );
+          }
         }
       }
       db.put("project", name, meta);
     });
-    return { name, commit, count: files.size, scopes: meta.scopes.length };
+    return {
+      name,
+      commit: meta.commit,
+      count: meta.count,
+      scopes: meta.scopes.length,
+    };
   }
-  read(sid, name, path, line = 1, count = 30) {
-    const project = this.list(sid).find((p) => p.name === name);
+  resolve(sid, selector) {
+    const [name, ref, ...extra] = selector.split("@");
+    const p = this.list(sid).find((x) => x.name === name);
+    if (!p || extra.length || ref === "") return;
+    const versions = p.versions ?? [
+      { commit: p.commit, count: p.count, refs: [] },
+    ];
+    const choices =
+      ref === undefined
+        ? [versions[0]]
+        : versions.filter(
+            (v) =>
+              v.refs.includes(ref) ||
+              (/^[\da-f]{8,64}$/i.test(ref) &&
+                v.commit.startsWith(ref.toLowerCase())),
+          );
+    if (choices.length !== 1) return;
+    const { commit } = choices[0];
+    return {
+      name,
+      commit,
+      key: p.versions ? name + "@" + commit : name,
+      versions,
+    };
+  }
+  file(sid, selector, path) {
+    const project = this.resolve(sid, selector);
     const row =
       project &&
       this.db.first(
         "SELECT content FROM project_files WHERE project=? AND path=?",
-        name,
+        project.key,
         path,
       );
-    if (!row) throw Error("当前会话没有该文件的读取权限或路径不存在");
+    if (!row) throw Error("当前会话没有该版本或文件的读取权限，或路径不存在");
+    return { ...project, content: row.content };
+  }
+  diff(sid, name, from, to, path) {
+    const a = this.file(sid, name + "@" + from, path);
+    const b = this.file(sid, name + "@" + to, path);
+    return {
+      from: a.commit.slice(0, 8),
+      to: b.commit.slice(0, 8),
+      ...changes(a.content, b.content),
+    };
+  }
+  read(sid, name, path, line = 1, count = 30) {
+    const row = this.file(sid, name, path);
     const lines = row.content.split("\n");
     if (!Number.isSafeInteger(line) || line < 1 || line > lines.length)
       throw Error("无效行号");
     const end = Math.min(line - 1 + Math.min(count, 80), lines.length);
     const excerpt = clip(lines.slice(line - 1, end).join("\n"), 8000);
-    return { project: name, commit: project.commit, path, line, excerpt };
+    return { project: row.name, commit: row.commit, path, line, excerpt };
   }
   search(sid, raw, name, limit = 5) {
     const query = raw.slice(0, 500);
@@ -132,14 +201,17 @@ export class Projects {
     const named = visible.filter((p) =>
       query.toLowerCase().includes(p.name.toLowerCase()),
     );
-    const sources = name
-      ? visible.filter((p) => p.name === name)
-      : named.length
-        ? named
-        : visible;
+    const selectors = projectSelectors(query, visible);
+    const targets = name
+      ? [name]
+      : selectors.length
+        ? selectors
+        : (named.length ? named : visible).map((p) => p.name);
+    const sources = targets.map((s) => this.resolve(sid, s)).filter(Boolean);
+    const content = selectors.reduce((s, key) => s.replaceAll(key, " "), query);
     const hits = [];
     for (const project of sources) {
-      const keys = tokens(query.replaceAll(project.name, " "), true).slice(
+      const keys = tokens(content.replaceAll(project.name, " "), true).slice(
         0,
         50,
       );
@@ -148,11 +220,17 @@ export class Projects {
         `SELECT path,line,SUM(weight*min(length(term),12)) score, count(*) matches
        FROM project_hits WHERE project=? AND term IN (SELECT value FROM json_each(?))
        GROUP BY path,line ORDER BY score DESC, line, path LIMIT 32`,
-        project.name,
+        project.key,
         JSON.stringify(keys),
       );
       for (const row of rows) {
-        const entry = this.read(sid, project.name, row.path, row.line, 24);
+        const entry = this.read(
+          sid,
+          project.name + "@" + project.commit,
+          row.path,
+          row.line,
+          24,
+        );
         const path = row.path.toLowerCase();
         const lower = entry.excerpt.toLowerCase();
         const exact =
@@ -246,6 +324,7 @@ export class Projects {
           (x) =>
             x.path === h.path &&
             x.project === h.project &&
+            x.commit === h.commit &&
             Math.abs(x.line - h.line) < 24,
         )
       )
@@ -255,6 +334,20 @@ export class Projects {
     }
     return picked;
   }
+}
+export function projectSelectors(query, visible) {
+  const names = new Set(visible.map((p) => p.name));
+  return [
+    ...new Set(
+      [
+        ...query.matchAll(
+          /(?<![a-zA-Z0-9_.-])([a-zA-Z0-9][\w.-]{0,63})@([\w./~-]+)/g,
+        ),
+      ]
+        .filter((m) => names.has(m[1]))
+        .map((m) => m[0].replace(/\.$/, "")),
+    ),
+  ];
 }
 export function location(row) {
   return row.project
@@ -268,7 +361,7 @@ export function location(row) {
     : row.title + " v" + row.version + " 第" + row.line + "行";
 }
 export function projectCommand(projects, sid, arg) {
-  const [op, name, path, line] = arg.split(/\s+/);
+  const [op, name, path, line, file] = arg.split(/\s+/);
   if (!op || op === "list")
     return (
       projects
@@ -285,6 +378,21 @@ export function projectCommand(projects, sid, arg) {
         )
         .join("\n") || "当前会话尚未授权项目，请由主机管理员导入。"
     );
+  if (op === "history" && name) {
+    const project = projects.resolve(sid, name);
+    if (!project) throw Error("当前会话没有该项目或版本");
+    return project.versions
+      .map((v) =>
+        [v.commit.slice(0, 12), v.refs.join(", "), v.count + " 份文件"]
+          .filter(Boolean)
+          .join(" · "),
+      )
+      .join("\n");
+  }
+  if (op === "diff" && file)
+    return (
+      file + "\n" + printChanges(projects.diff(sid, name, path, line, file), "")
+    );
   if (op === "read" && name && path) {
     const row = projects.read(sid, name, path, line ? Number(line) : 1);
     return location(row) + "\n" + row.excerpt;
@@ -297,6 +405,6 @@ export function projectCommand(projects, sid, arg) {
         .join("\n\n") || "当前会话的授权项目中没有匹配结果"
     );
   throw Error(
-    "使用 /project list、/project search 关键词 或 /project read 项目 路径 [起始行]",
+    "使用 /project list、/project history 项目、/project diff 项目 旧版本 新版本 路径、/project search 关键词 或 /project read 项目 路径 [起始行]",
   );
 }

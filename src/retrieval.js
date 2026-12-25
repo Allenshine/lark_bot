@@ -1,5 +1,5 @@
 import { clip } from "./store.js";
-import { location } from "./projects.js";
+import { location, projectSelectors } from "./projects.js";
 
 const asksCode =
   /源码|代码库|仓库|代码中|代码里|函数|实现位置|\b(?:repo|source code)\b/i;
@@ -55,20 +55,44 @@ export function retrieve(engine, run, text) {
   const projects = engine.projects.list(sid);
   const index = engine.library.directory(sid);
   const inquiry = text.trim().slice(0, 500);
+  const requested = projectSelectors(inquiry, projects);
+  const before =
+    relative.test(inquiry) && inquiry.length <= 60
+      ? previousQuestion(engine, run)
+      : "";
+  const inherited =
+    before &&
+    !requested.length &&
+    !projects.some((p) => inquiry.includes(p.name))
+      ? projectSelectors(before, projects)
+      : [];
+  const selected = requested.length ? requested : inherited;
+  if (selected.some((ref) => !engine.projects.resolve(sid, ref)))
+    return {
+      versionIssue:
+        "当前会话无法确定该项目版本，请使用 /project history 项目名 查看已授权的版本。",
+      references: [],
+    };
   const find = (q) => [
-    engine.library.search(sid, q, 3),
+    selected.length ? [] : engine.library.search(sid, q, 3),
     projectResults(engine, run, q),
   ];
-  let [knowledge, code] = find(inquiry);
+  let [knowledge, code] = find([...inherited, inquiry].join(" "));
   if (
     relative.test(inquiry) &&
     inquiry.length <= 60 &&
     !code.length &&
     !knowledge.length
   ) {
-    const before = previousQuestion(engine, run);
-    if (before) [knowledge, code] = find(inquiry + " " + before);
+    if (before && !requested.length)
+      [knowledge, code] = find(inquiry + " " + before);
   }
+  if (selected.length && !code.length)
+    return {
+      versionIssue:
+        "所选项目版本中没有匹配到原文，请使用 /project search 项目@版本 关键词 重新检索。",
+      references: [],
+    };
   const primary = asksCode.test(inquiry) ? code : knowledge;
   const secondary = primary === code ? knowledge : code;
   const hits = [...primary, ...secondary].slice(0, 4);

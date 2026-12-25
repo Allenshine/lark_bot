@@ -50,13 +50,20 @@ export function catalog(engine, run, signal, step, child = false) {
   if (engine.projects?.list(sid).length) {
     add(
       "search_project",
-      "在本会话获准查阅的项目代码和手册中按关键词或标识符定位原文",
+      "检索授权代码和手册，project 可用 项目@分支 或 项目@提交",
       { query: str, project: str.optional() },
       ({ query, project }) => engine.projects.search(sid, query, project),
     );
     add(
+      "compare_project",
+      "比较授权项目内同一个文件的两个版本",
+      { project: str, from: str, to: str, path: str },
+      ({ project, from, to, path }) =>
+        engine.projects.diff(sid, project, from, to, path),
+    );
+    add(
       "read_project",
-      "按项目、检索结果中的路径和起始行读取已提交原文，只读",
+      "按项目或项目@版本、检索结果中的路径和起始行读取已提交原文，只读",
       { project: str, path: str, line: z.number().int().positive().optional() },
       ({ project, path, line }) =>
         engine.projects.read(sid, project, path, line),

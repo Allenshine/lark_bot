@@ -96,11 +96,12 @@ export function compare(library, sid, key, from, to) {
   const b = library.read(sid, key, to);
   return { from: a.version, to: b.version, ...changes(a.text, b.text) };
 }
-export function printChanges(diff) {
+export function printChanges(diff, prefix = "v") {
   const pre =
-    "v" +
+    prefix +
     diff.from +
-    " → v" +
+    " → " +
+    prefix +
     diff.to +
     "  ·  新增 " +
     diff.added +
