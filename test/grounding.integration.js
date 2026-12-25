@@ -194,3 +194,47 @@ test("live model keeps the same revision across follow-ups and switches versions
     assert.deepEqual(result.sources, []);
   }
 });
+test("the local model reads a conditional without mixing in the conversation's message ID", async (t) => {
+  const local = settings(
+    {
+      LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+      LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+    },
+    true,
+  );
+  const model = new Models(local);
+  const { engine, db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: local.MODELS,
+  });
+  engine.session({ sid: "team", chat: "team" });
+  engine.projects.install({
+    name: "routing",
+    scopes: ["team/*"],
+    commit: "c".repeat(40),
+    files: new Map([
+      [
+        "input.js",
+        'const root = m.thread_id ? m.root_id || m.message_id : "";',
+      ],
+      ["output.js", "const root = dest.root || source.root || key;"],
+    ]),
+  });
+  for (const [query, expected] of [
+    ["请查源码，消息里的 thread_id 为空时，root 是什么？", /空字符串|空串|""/],
+    [
+      "请查源码，消息里的 thread_id 不为空时，root 是什么？",
+      /root_id[\s\S]*message_id/,
+    ],
+  ]) {
+    await send(query, { thread: "one", root: "topic" });
+    const r = db.list("run")[0];
+    t.diagnostic(
+      JSON.stringify({ query, answer: r.answer, sources: r.sources }),
+    );
+    assert.ok(r.tokens > 0);
+    assert.match(r.answer, expected);
+    assert.doesNotMatch(r.answer, /[a-f0-9]{8}-[a-f0-9]{4}-/);
+    assert.equal(r.sources.length, 1);
+    assert.match(r.sources[0], /input.js/);
+  }
+});

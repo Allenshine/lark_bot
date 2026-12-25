@@ -143,3 +143,41 @@ test("first-person recall omits the previous speaker's answer, summary and broad
   assert.match(JSON.stringify(group.messages), /落霞厅/);
   assert.ok(group.tools.includes("history"));
 });
+import { branchEvidence } from "../src/retrieval.js";
+import { relevantFunctions } from "../src/intent.js";
+test("identifier substrings cannot enable attachment reads and conflicting code branches do not yield a single rule", () => {
+  const tools = [{ name: "read_file" }];
+  const query = "thread_id 为空时，root 是什么？";
+  const actions = (request) =>
+    relevantFunctions(
+      { source: "chat" },
+      [{ role: "user", content: JSON.stringify({ request }) }],
+      tools,
+    );
+  assert.deepEqual(actions(query), []);
+  assert.deepEqual(actions("read a file"), tools);
+  const ref = {
+    source: "project@12345678 src/logic.ts#L1",
+    excerpt: 'const root = m.thread_id ? m.root_id || m.message_id : "";',
+  };
+  assert.match(branchEvidence(query, [ref]), /空字符串/);
+  assert.match(branchEvidence(query, [ref]), /m.root_id.*m.message_id/);
+  assert.equal(
+    branchEvidence(query, [
+      ref,
+      { ...ref, excerpt: ref.excerpt.replace("m.root_id", "m.other") },
+    ]),
+    undefined,
+  );
+  assert.equal(
+    branchEvidence(query, [
+      { ...ref, excerpt: ref.excerpt.replace("m.root_id", "run()") },
+    ]),
+    undefined,
+  );
+  assert.equal(
+    branchEvidence(query, [{ ...ref, source: "guide.md#L1" }]),
+    undefined,
+  );
+  assert.equal(branchEvidence("其他条件", [ref]), undefined);
+});

@@ -365,6 +365,13 @@ export class Projects {
         }
         const score =
           precision +
+          (symbols.some(
+            (s) =>
+              s.includes("_") &&
+              new RegExp("\\b" + s + "\\b", "i").test(entry.excerpt),
+          )
+            ? 100
+            : 0) +
           (offset >= 0 ? 160 : 0) +
           row.score +
           (exact ? 48 : 0) +

@@ -158,3 +158,55 @@ export function modelContext(messages) {
     return {};
   }
 }
+// Interpret a single simple conditional assignment without executing any project code.
+export function branchEvidence(question, references) {
+  if (
+    !/为空|不为空|非空|为真|为假|真假|有值|没值|为空串|条件|取值|返回什么|如何赋值/.test(
+      question,
+    )
+  )
+    return;
+  const choices = new Set();
+  for (const ref of references || []) {
+    if (!/\.[cm]?[jt]sx?#L\d+/.test(ref.source)) continue;
+    for (const line of ref.excerpt.split("\n")) {
+      const match =
+        /^\s*(?:export\s+)?(?:const|let|var)\s+([a-z_]\w*)\s*=\s*([a-z_]\w*(?:\.[a-z_]\w*)*)\s*\?\s*([^:;?]+)\s*:\s*([^:;?]+?)\s*;\s*$/i.exec(
+          line,
+        );
+      if (!match) continue;
+      const [, name, condition, yes, no] = match;
+      const key = condition.split(".").at(-1);
+      if (!new RegExp("\\b" + key + "\\b").test(question)) continue;
+      const parts = [yes, no].map((v) => v.trim().split(/\s*\|\|\s*/));
+      if (
+        parts.some(
+          (v) =>
+            v.length > 2 ||
+            v.some(
+              (x) => !/^(?:[a-z_]\w*(?:\.[a-z_]\w*)*|-?\d+|""|'')$/i.test(x),
+            ),
+        )
+      )
+        continue;
+      const arm = ([a, b]) =>
+        b
+          ? "优先取 `" + a + "`，若其为假值则取 `" + b + "`"
+          : /^(?:""|'')$/.test(a)
+            ? "取空字符串"
+            : "取 `" + a + "`";
+      choices.add(
+        "`" +
+          name +
+          "` 由 `" +
+          condition +
+          "` 决定。\n- 条件为假值（含空字符串、null 和 undefined）时，" +
+          arm(parts[1]) +
+          "。\n- 条件为真值时，" +
+          arm(parts[0]) +
+          "。",
+      );
+    }
+  }
+  if (choices.size === 1) return [...choices][0];
+}

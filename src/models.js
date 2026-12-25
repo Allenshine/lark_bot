@@ -6,7 +6,7 @@ import {
   exactCalculation,
   verifyCalculation,
 } from "./local-analysis.js";
-import { modelContext } from "./retrieval.js";
+import { branchEvidence, modelContext } from "./retrieval.js";
 import { inlineNotes, verifyDates } from "./minutes.js";
 import { smallLocalModel, relevantFunctions } from "./intent.js";
 import { readCompletion } from "./stream.js";
@@ -159,6 +159,7 @@ export class Models {
             recollections: details.recollections,
             missing: details.missing,
             versions: details.versions,
+            conditional: branchEvidence(run.title, details.references),
             priorQuestion: details.priorQuestion,
             ...(details.references?.length || details.missing
               ? {
