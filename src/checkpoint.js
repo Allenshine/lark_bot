@@ -48,6 +48,7 @@ export class Checkpoint {
       people: this.run.people,
       files: files.map(({ name, mime }) => ({ name, mime })),
       feedback: this.run.feedback,
+      sources: this.run.sources,
       at: now(),
     });
   }
@@ -66,6 +67,7 @@ export class Checkpoint {
     slot.remaining = row.remaining;
     slot.answer = row.answer;
     run.feedback = row.feedback;
+    run.sources = row.sources || [];
     run.people = [...new Set([...(row.people || []), ...(run.people || [])])];
     if (
       row.started &&

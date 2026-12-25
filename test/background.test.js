@@ -111,3 +111,97 @@ test("a model can submit a background job only from a direct user request", asyn
   assert.equal(db.list("run").length, 2);
   assert.equal(db.list("run")[0].task, db.list("run")[1].task);
 });
+test("analysis keeps successful evidence when a sibling version fails and reuses the original commit on retry", async (t) => {
+  const reports = [];
+  const { engine, db, send } = await fixture(
+    t,
+    async ({ run, messages, functions }) => {
+      if (run.source === "worker") {
+        const data = JSON.parse(messages[0].content.split("\n").at(-1));
+        return response(data.references[0].excerpt);
+      }
+      if (run.source === "analysis") {
+        assert.equal(functions.length, 0);
+        assert.doesNotMatch(JSON.stringify(messages), /unrelated-marker/);
+        const report = JSON.parse(
+          JSON.parse(messages.at(-1).content).request.split("\n").at(-1),
+        );
+        reports.push(report);
+        return response(
+          report.answers.map((row) => row.error || row.answer).join("\n"),
+        );
+      }
+      return response("unrelated-marker");
+    },
+  );
+  await send("unrelated-marker");
+  db.put("summary", "team", "unrelated-marker");
+  const project = (ref, value, letter) => ({
+    commit: letter.repeat(40),
+    refs: [ref],
+    files: new Map([["fruit.ts", "const pickingDay = " + value + ";"]]),
+  });
+  const bind = (...revisions) =>
+    engine.projects.install({ name: "orchard", scopes: ["team"], revisions });
+  bind(project("main", 27, "a"));
+  await send(
+    "/parallel check | orchard@main pickingDay | orchard@release pickingDay",
+  );
+  await settle(engine);
+  const first = db.list("batch")[0];
+  assert.deepEqual(
+    engine.work.children(first).map((b) => b.state),
+    ["complete", "failed"],
+  );
+  assert.match(reports[0].answers[1].error, /无法确定/);
+  assert.match(db.list("run")[0].answer, /27/);
+  assert.match(
+    db.list("out").find((m) => m.type === "post").text,
+    /orchard@aaaaaaaa/,
+  );
+  bind(project("main", 49, "b"), project("release", 11, "c"));
+  await send("/tasks retry " + first.id);
+  await settle(engine);
+  assert.equal(reports.length, 2);
+  const run = db.list("run")[0];
+  assert.match(run.answer, /27;[\s\S]*11;/);
+  assert.doesNotMatch(run.answer, /49/);
+  assert.match(run.sources.join(" "), /orchard@aaaaaaaa.*orchard@cccccccc/);
+  assert.doesNotMatch(run.sources.join(" "), /bbbbbbbb/);
+});
+
+test("the latest branch supplement switches the selected Git revision before evidence retrieval", async (t) => {
+  const { engine, db, dest } = await fixture(t, async ({ run, messages }) => {
+    if (run.source === "worker") {
+      const data = JSON.parse(messages[0].content.split("\n").at(-1));
+      return response(data.references.map((r) => r.excerpt).join(" "));
+    }
+    return response("report");
+  });
+  engine.session(dest);
+  engine.projects.install({
+    name: "orchard",
+    scopes: ["team"],
+    revisions: ["main", "release"].map((ref, i) => ({
+      commit: ["a", "b"][i].repeat(40),
+      refs: [ref],
+      files: new Map([["fruit.ts", "const packingDay = " + [27, 11][i] + ";"]]),
+    })),
+  });
+  const batch = engine.work.create(dest, "orchard@main check", [
+    "orchard@main packingDay",
+  ]);
+  const key = batch.branches[0];
+  const { supplement } = await import("../src/task-board.js");
+  supplement(
+    engine.work,
+    { ...dest, key: "amend" },
+    key,
+    "改查 orchard@release",
+  );
+  await settle(engine);
+  const branch = db.get("branch", key);
+  assert.equal(branch.state, "complete");
+  assert.match(branch.answer, /11;/);
+  assert.doesNotMatch(branch.answer, /27;/);
+});

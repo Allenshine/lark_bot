@@ -12,11 +12,11 @@ export function catalog(engine, run, signal, step, child = false) {
   const { db, jobs, library, tools, config, rooms } = engine;
   const { sid, speaker } = run;
   const admin = engine.admin(speaker) && run.dm && run.provenance === "chat";
-  if (run.review)
+  if (run.review || run.provenance === "analysis")
     return {
       definitions: [],
       invoke: async () => {
-        throw Error("只读审阅禁用工具");
+        throw Error("只读审阅和结果汇总禁用工具");
       },
     };
   const entries = new Map();

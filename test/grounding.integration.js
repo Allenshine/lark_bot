@@ -193,6 +193,22 @@ test("live model keeps the same revision across follow-ups and switches versions
     assert.equal(result.tokens, 0);
     assert.deepEqual(result.sources, []);
   }
+  await send(
+    "/parallel 复核两个分支 | 查 orchard@main 的 pickingDay 是多少？ | 查 orchard@missing 的 pickingDay 是多少？",
+    guest,
+  );
+  while (engine.work.active.size)
+    await Promise.all([...engine.work.active.values()].map((x) => x.job));
+  await engine.drain();
+  const report = db.list("run")[0];
+  assert.equal(report.source, "analysis");
+  assert.match(report.answer, /27/);
+  assert.match(report.answer, /失败/);
+  assert.equal(report.sources.length, 1);
+  assert.match(report.sources[0], /orchard@main/);
+  t.diagnostic(
+    JSON.stringify({ summary: report.answer, sources: report.sources }),
+  );
 });
 test("the local model reads a conditional without mixing in the conversation's message ID", async (t) => {
   const local = settings(

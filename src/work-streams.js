@@ -1,3 +1,4 @@
+import { projectSelectors } from "./projects.js";
 import { retrieve } from "./retrieval.js";
 import {
   showBoard,
@@ -10,6 +11,23 @@ import { reviewPrompt, reviewHeading } from "./review-flow.js";
 import { selection } from "./plans.js";
 import { wake } from "./jobs.js";
 
+// Re-evaluate evidence after a branch is amended. The most specific
+// version wins: latest explicit correction, branch, then shared goal.
+function branchQuery(engine, batch, b) {
+  const list = engine.projects.list(b.sid);
+  const prompts = [
+    ...(b.context || []).map((x) => x.text).reverse(),
+    b.title,
+    batch.title,
+  ];
+  let selected = [];
+  const body = prompts.map((text) => {
+    const refs = projectSelectors(text, list);
+    if (!selected.length) selected = refs;
+    return refs.reduce((rest, ref) => rest.replaceAll(ref, " "), text);
+  });
+  return [...selected, ...body].join(" ").trim();
+}
 const terminal = new Set(["complete", "cancelled", "failed"]);
 function actionable(row) {
   return row && !terminal.has(row.state);
@@ -129,6 +147,7 @@ export class WorkStreams {
             Object.assign(branch, {
               state: original.state,
               answer: original.answer,
+              sources: original.sources,
               status:
                 original.state === "complete" ? "沿用上一次结果" : "已取消",
               reused: original.id,
@@ -216,7 +235,11 @@ export class WorkStreams {
     };
     try {
       step("分析中");
-      const sources = retrieve(this.e, b, b.title + " " + batch.title);
+      const sources = b.review
+        ? {}
+        : retrieve(this.e, b, branchQuery(this.e, batch, b));
+      if (sources.versionIssue) throw Error(sources.versionIssue);
+      b.sources = sources.references?.map((x) => x.source) || [];
       const messages = [
         {
           role: "system",
@@ -288,6 +311,7 @@ export class WorkStreams {
       state: b.state,
       answer: b.answer,
       error: b.error,
+      sources: b.state === "complete" ? b.sources : undefined,
     }));
     const succeeded = tasks.filter((b) => b.state === "complete").length;
     batch.end = now();
@@ -305,6 +329,7 @@ export class WorkStreams {
       {
         task: batch.task,
         batch: batch.id,
+        branchSources: [...new Set(answers.flatMap((a) => a.sources || []))],
         ...(review
           ? {
               review: review.id,

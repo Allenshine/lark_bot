@@ -27,16 +27,19 @@ function context(engine, run, input) {
     !run.review &&
     !run.fresh &&
     asksOwnPast(input.text || "");
-  const facts = retrieve(engine, run, input.text || "");
+  const synthesis = run.provenance === "analysis" && !input.child;
+  const facts = synthesis ? {} : retrieve(engine, run, input.text || "");
   if (!input.child) {
-    run.sources = facts.references?.map((r) => r.source) || [];
+    run.sources = synthesis
+      ? input.branchSources || []
+      : facts.references?.map((r) => r.source) || [];
   }
   const today = new Date().toLocaleString("zh-CN", {
     timeZone: engine.config.TIME_ZONE,
   });
   return (
     guide +
-    supplements(engine, run) +
+    (synthesis ? "" : supplements(engine, run)) +
     "\n当前时间 " +
     today +
     " " +
@@ -53,7 +56,9 @@ function context(engine, run, input) {
       recollections: recall(engine.db, run, input.text || ""),
       ownPast: ownPast || undefined,
       summary:
-        run.fresh || ownPast ? "" : engine.db.get("summary", run.sid, ""),
+        run.fresh || ownPast || synthesis
+          ? ""
+          : engine.db.get("summary", run.sid, ""),
     })
   );
 }
@@ -238,6 +243,7 @@ export class Runtime {
       input.fresh ||
       slot.run.fresh ||
       slot.run.review ||
+      slot.run.provenance === "analysis" ||
       slot.run.dispatch ||
       input.story ||
       slot.run.story ||
@@ -585,7 +591,9 @@ export class Runtime {
           slot.history.push(user);
           slot.messages = [
             { role: "system", content: context(engine, r, input) },
-            ...(r.fresh ? [] : db.get("history", r.sid, [])),
+            ...(r.fresh || r.provenance === "analysis"
+              ? []
+              : db.get("history", r.sid, [])),
             user,
           ];
           slot.checkpoint.save();
@@ -616,7 +624,7 @@ export class Runtime {
         r.answer = clip((input.review ? input.heading : "") + result, 64000);
         r.answerIds = await delivery[r.review ? "text" : "rich"](
           r,
-          r.source === "chat" && r.tokens
+          ["chat", "analysis"].includes(r.provenance) && r.tokens
             ? labelSources(r.answer, r)
             : r.answer,
           "answer:" + (input.deliveryKey || input.key),
