@@ -201,8 +201,16 @@ export class ConnectionCheck {
       view(row),
       nonce(row.id, 0),
     );
-    const entry = { ...row, mid: result.message_id, chat: result.chat_id };
+    const entry = {
+      ...row,
+      mid: result.message_id,
+      chat: result.chat_id,
+      sid: result.chat_id,
+      dm: true,
+      root: "",
+    };
     this.db.put("probe", row.id, entry);
+    this.trials.set("private", entry);
     this.mark("direct");
     this.mark("card");
     return { sent: true, duplicate: false, clicked: false };

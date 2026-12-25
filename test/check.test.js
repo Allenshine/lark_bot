@@ -44,7 +44,7 @@ test("a check in the current thread updates just one card and carries no model t
   await assert.rejects(engine.checks.selfTest(), /专用应用/);
 });
 test("one administrator, explicit CLI action, no arbitrary recipients, no repeated private sends", async (t) => {
-  const { engine, db, port } = await fixture(t, undefined, {
+  const { engine, db, port, send } = await fixture(t, undefined, {
     demo: false,
     FEISHU_APP_ID: "sample",
   });
@@ -84,11 +84,20 @@ test("one administrator, explicit CLI action, no arbitrary recipients, no repeat
   assert.ok(checks.every((r) => r.status === 200));
   assert.equal(sends, 1);
   const row = db.list("probe")[0];
+  assert.equal(engine.checks.progress().private, "sent");
   assert.ok(observed(engine).includes("direct"));
   assert.ok(!observed(engine).includes("check"));
   assert.equal(await engine.click(click(row, "connect-test")), true);
   assert.equal((await (await call(target)).json()).clicked, true);
   assert.equal(sends, 1);
+  assert.equal(engine.checks.progress().private, "clicked");
+  assert.match(JSON.stringify(db.get("demo", row.mid).body), /本私聊/);
+  await send("other", { chat: "elsewhere", dm: true });
+  assert.equal(engine.checks.progress().private, "clicked");
+  await send("7 加 8 是多少？", { chat: "private", dm: true, mention: false });
+  assert.equal(engine.checks.progress().private, "answered");
+  assert.equal(engine.checks.progress().group, undefined);
+  assert.deepEqual(new ConnectionCheck(engine).progress(), {});
   const old = engine.config.FEISHU_APP_ID;
   engine.config.FEISHU_APP_ID = "new";
   assert.ok(!new ConnectionCheck(engine).snapshot().checks.some((x) => x.when));
