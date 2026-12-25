@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fixture, response, message, click } from "./fixtures.js";
+import { fixture, response, message, click, call } from "./fixtures.js";
 import { advance } from "../src/routines.js";
 import { postSummary } from "../src/typography.js";
 const dm = { chat: "direct", dm: true };
@@ -195,5 +195,89 @@ test(
     } finally {
       waiting.resolve();
     }
+  },
+);
+test(
+  "parallel analysis within an independent routine owns its children with or without a simultaneous chat",
+  { timeout: 6000 },
+  async (t) => {
+    const hold = Promise.withResolvers(),
+      ready = Promise.withResolvers();
+    const children = [],
+      results = [];
+    const { engine, db, dest } = await fixture(
+      t,
+      async ({ run, messages, functions }) => {
+        if (!functions.some((x) => x.name === "parallel")) {
+          children.push({
+            parent: run.id,
+            fresh: run.fresh,
+            tools: functions.map((f) => f.name),
+            text: JSON.stringify(messages),
+          });
+          return response("task evidence");
+        }
+        if (!run.fresh) {
+          ready.resolve(run);
+          await hold.promise;
+          return response("normal");
+        }
+        if (messages.at(-1).role === "tool") {
+          results.push(messages.at(-1).content);
+          return response("routine result");
+        }
+        return call("parallel", {
+          questions: ["look up orchardCode", "check orchardCode"],
+        });
+      },
+    );
+    engine.session(dest);
+    engine.library.save("team", "owner", "orchardCode", "orchardCode is pear");
+    async function trigger(name) {
+      const job = engine.jobs.create(dest, "cron", name, {
+        cron: "0 9 * * *",
+        fresh: true,
+      });
+      engine.jobs.trigger(job);
+      engine.pump();
+      await Promise.all(
+        [...engine.pending]
+          .filter(([key]) => key !== dest.sid)
+          .map(([, pending]) => pending),
+      );
+      return db.list("run").find((r) => r.job === job.id);
+    }
+    try {
+      const first = await trigger("first routine");
+      await engine.message(message("live chat secret marker"));
+      const main = await ready.promise;
+      const next = await trigger("second routine");
+      assert.equal(engine.runtime.running.get(dest.sid).run.id, main.id);
+      assert.equal(engine.runtime.running.get(dest.sid).children, undefined);
+      assert.deepEqual(
+        children.map((c) => c.parent),
+        [first.id, first.id, next.id, next.id],
+      );
+      for (const child of children) {
+        assert.equal(child.fresh, true);
+        assert.ok(!child.tools.includes("history"));
+        assert.doesNotMatch(child.text, /live chat secret marker/);
+        assert.match(child.text, /orchardCode is pear/);
+      }
+      assert.equal(results.length, 2);
+      for (const result of results)
+        assert.deepEqual(
+          JSON.parse(result).map((r) => r.answer),
+          ["task evidence", "task evidence"],
+        );
+      assert.equal(db.get("lastRun", dest.sid), main.id);
+    } finally {
+      hold.resolve();
+      await engine.drain();
+    }
+    assert.doesNotMatch(
+      JSON.stringify(db.get("history", dest.sid)),
+      /routine|task evidence/,
+    );
   },
 );

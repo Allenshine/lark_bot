@@ -462,7 +462,8 @@ export class Runtime {
     throw Error("已达到单轮工具调用上限");
   }
   async parallel(run, questions, signal, step) {
-    const slot = this.running.get(run.sid);
+    const slot = this.running.get(executionKey(run));
+    if (slot?.run !== run) throw Error("所属任务已结束，无法启动并行分析");
     const children = new AbortController();
     slot.children = children;
     const combined = AbortSignal.any([children.signal, signal]);

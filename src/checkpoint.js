@@ -7,6 +7,7 @@ const repeatable = new Set([
   "read_page",
   "search_project",
   "read_project",
+  "compare_project",
   "files",
   "read_file",
   "count_tokens",
