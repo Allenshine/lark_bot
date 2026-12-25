@@ -254,3 +254,48 @@ test("the local model reads a conditional without mixing in the conversation's m
     assert.match(r.sources[0], /input.js/);
   }
 });
+test("personal knowledge in a group topic stays on its approved revision and explicit searches stop after revocation", async (t) => {
+  const model = new Models(
+    settings(
+      {
+        LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+        LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+      },
+      true,
+    ),
+  );
+  const { db, send } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: model.config.MODELS,
+  });
+  const dm = { dm: true, chat: "private" },
+    guest = { user: "guest", thread: "1", root: "one" };
+  const ask = async (opts, expected, forbidden, version) => {
+    await send("请查知识库，借的雨伞要归还到哪个柜子？", opts);
+    const r = db.list("run")[0];
+    assert.equal(r.state, "done", r.error);
+    t.diagnostic(
+      JSON.stringify({ scope: r.sid, answer: r.answer, sources: r.sources }),
+    );
+    assert.match(r.answer, expected);
+    assert.doesNotMatch(r.answer, forbidden);
+    if (version) {
+      assert.ok(r.tokens > 0);
+      assert.ok(r.sources[0].includes("v" + version + " "));
+    } else {
+      assert.deepEqual(r.sources, []);
+      assert.equal(r.tokens, 0);
+    }
+  };
+  await send("/context", guest);
+  await send("/skill 雨伞归还 | 借用的雨伞要归还到山茶柜。", dm);
+  const id = db.list("page")[0].key;
+  assert.equal(await send("/wiki share " + id + " 1 team/one", dm), "command");
+  await ask(guest, /山茶柜/, /海棠柜/, 1);
+  await send("/skill 雨伞归还 | 借用的雨伞要归还到海棠柜。", dm);
+  await ask(guest, /山茶柜/, /海棠柜/, 1);
+  await ask({ ...guest, root: "two" }, /没有匹配/, /海棠柜|山茶柜/);
+  assert.equal(await send("/wiki share " + id + " 2 team/one", dm), "command");
+  await ask(guest, /海棠柜/, /山茶柜/, 2);
+  assert.equal(await send("/wiki unshare " + id + " team/one", dm), "command");
+  await ask(guest, /没有匹配/, /海棠柜|山茶柜/);
+});

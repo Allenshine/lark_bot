@@ -8,6 +8,7 @@ import { changeView } from "./run-card.js";
 import { updateAccount } from "./account.js";
 import { recordRating } from "./feedback.js";
 import { ConnectionCheck } from "./connection-check.js";
+import { forgetGrants, forgetOwner } from "./knowledge-grants.js";
 import { executionKey, address, clean, clip, id, now, uid } from "./store.js";
 import { allow, inbound } from "./message.js";
 import { Cluster } from "./cluster.js";
@@ -59,7 +60,10 @@ export class Engine {
     this.stopped = false;
     // Rotating the configured owner must not leave the previous owner privileged.
     for (const user of db.get("policy", "configuredAdmins", []))
-      if (!config.ADMIN_IDS.includes(user)) db.delete("admin", user);
+      if (!config.ADMIN_IDS.includes(user)) {
+        forgetOwner(db, user);
+        db.delete("admin", user);
+      }
     for (const user of config.ADMIN_IDS) db.put("admin", user, user);
     db.put("policy", "configuredAdmins", config.ADMIN_IDS);
   }
@@ -377,6 +381,7 @@ export class Engine {
       if (type === "left") {
         this.welcome.leave(chat);
         this.runtime.topics.leave(chat);
+        forgetGrants(this.db, chat);
         this.db.run(
           "DELETE FROM objects WHERE category='relayContext' AND (scope=? OR instr(scope,?||'/')=1)",
           chat,

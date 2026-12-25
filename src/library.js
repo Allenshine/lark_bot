@@ -1,3 +1,4 @@
+import { approvedPages, forgetPageGrants } from "./knowledge-grants.js";
 import { clip, hash, now } from "./store.js";
 import { SearchIndex, searchSnapshots } from "./search-index.js";
 export class Library {
@@ -63,7 +64,8 @@ export class Library {
       .slice(0, limit);
   }
   pinned(sid) {
-    if (!sid?.includes("/")) return [];
+    const approved = approvedPages(this.db, sid);
+    if (!sid?.includes("/")) return approved;
     const chat = sid.split("/")[0];
     return this.db
       .list("topicPin", chat)
@@ -72,7 +74,8 @@ export class Library {
         if (page?.sid === chat && this.db.get("page", x.key)?.sid === chat)
           return { ...page, shared: true };
       })
-      .filter(Boolean);
+      .filter(Boolean)
+      .concat(approved);
   }
   pin(m, key, on) {
     if (m.dm || m.root || m.sid !== m.chat || !["on", "off"].includes(on))
@@ -112,7 +115,10 @@ export class Library {
     const page = this.read(sid, key);
     if (page.kind === "source") throw Error("请使用 /source remove 注销来源");
     if (page.sid !== sid) throw Error("不能移除共享知识");
-    this.db.delete("topicPin", key);
-    this.db.delete("page", key);
+    this.db.transaction(() => {
+      this.db.delete("topicPin", key);
+      forgetPageGrants(this.db, key);
+      this.db.delete("page", key);
+    });
   }
 }

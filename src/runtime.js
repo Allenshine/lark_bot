@@ -388,8 +388,10 @@ export class Runtime {
       if (!child && run.waiting) return "";
       signal.throwIfAborted();
       if (!child) await this.absorb(slot);
-      const { versionIssue, ownPast } = modelContext(messages);
-      if (versionIssue) return versionIssue;
+      const details = modelContext(messages);
+      const { ownPast } = details;
+      const issue = details.lookupIssue || details.versionIssue;
+      if (issue) return issue;
       const current = ownPast
         ? messages.findLastIndex((m) => m.role === "user")
         : -1;

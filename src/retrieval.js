@@ -74,12 +74,12 @@ export function retrieve(engine, run, text) {
   const selected = requested.length ? requested : inherited;
   if (selected.some((ref) => !engine.projects.resolve(sid, ref)))
     return {
-      versionIssue:
+      lookupIssue:
         "当前会话无法确定该项目版本，请使用 /project history 项目名 查看已授权的版本。",
       references: [],
     };
   if (selected.length > 4)
-    return { versionIssue: "一次最多对比四个项目版本。", references: [] };
+    return { lookupIssue: "一次最多对比四个项目版本。", references: [] };
   const find = (q) => {
     if (!selected.length)
       return [engine.library.search(sid, q, 3), projectResults(engine, run, q)];
@@ -112,10 +112,23 @@ export function retrieve(engine, run, text) {
   }
   if (selected.length && !code.length)
     return {
-      versionIssue:
+      lookupIssue:
         "所选项目版本中没有匹配到原文，请使用 /project search 项目@版本 关键词 重新检索。",
       references: [],
     };
+  const directNotes =
+    /(?:查(?:阅|找|询|一下)?|检索|搜索|依据|根据|按照|从)(?:当前|本群|我们的|共享的|已授权的)?(?:知识库|笔记|手册)/.test(
+      inquiry,
+    );
+  if (directNotes && !selected.length && !asksCode.test(inquiry)) {
+    code = code.filter((row) => /\.(?:mdx?|txt|rst)$/i.test(row.path));
+    if (!knowledge.length && !code.length)
+      return {
+        lookupIssue:
+          "当前会话没有匹配到可读的知识原文，无法据此确认。可用 /wiki 查看已授权的条目。",
+        references: [],
+      };
+  }
   const primary = asksCode.test(inquiry) ? code : knowledge;
   const secondary = primary === code ? knowledge : code;
   const hits = [...primary, ...secondary].slice(0, 4);

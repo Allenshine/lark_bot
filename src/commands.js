@@ -1,4 +1,5 @@
 import { describeSession } from "./recall.js";
+import { grantCommand, forgetOwner } from "./knowledge-grants.js";
 import { projectCommand } from "./projects.js";
 import { prepareDispatch } from "./dispatch.js";
 import { readPortion } from "./file-text.js";
@@ -396,6 +397,7 @@ export async function command(e, m, s) {
       else {
         if (config.ADMIN_IDS.includes(who) || db.list("admin").length <= 1)
           throw Error("不能移除初始管理员或最后一名管理员");
+        forgetOwner(db, who);
         db.delete("admin", who);
         invalidate(e, who);
       }
@@ -695,7 +697,6 @@ export async function command(e, m, s) {
     }
     case "/remember":
     case "/skill": {
-      if (cmd === "/skill") admin();
       if (cmd === "/skill" && !arg)
         return reply(
           library
@@ -704,6 +705,7 @@ export async function command(e, m, s) {
             .map((p) => p.name)
             .join("\n") || "还没有保存操作手册",
         );
+      if (cmd === "/skill") admin();
       const p = library.save(
         sid,
         speaker,
@@ -714,6 +716,8 @@ export async function command(e, m, s) {
       return reply("已保存 " + p.name + " · " + p.key + " v" + p.version);
     }
     case "/wiki":
+      if (["share", "shares", "unshare"].includes(a))
+        return reply(await grantCommand(e, m, a, b, ...rest));
       if (!arg)
         return reply(
           library

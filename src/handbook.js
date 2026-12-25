@@ -1,3 +1,4 @@
+import { forgetPageGrants } from "./knowledge-grants.js";
 import { documentText } from "./file-text.js";
 import { id, hash, now, clean } from "./store.js";
 
@@ -245,6 +246,7 @@ export class Handbook {
       this.db.transaction(() => {
         this.db.delete("source", row.id);
         this.db.delete("sourceNote", row.id);
+        forgetPageGrants(this.db, row.page);
         this.db.delete("page", row.page);
       });
       return reply("已停止同步并移出目录");

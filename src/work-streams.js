@@ -238,7 +238,7 @@ export class WorkStreams {
       const sources = b.review
         ? {}
         : retrieve(this.e, b, branchQuery(this.e, batch, b));
-      if (sources.versionIssue) throw Error(sources.versionIssue);
+      if (sources.lookupIssue) throw Error(sources.lookupIssue);
       b.sources = sources.references?.map((x) => x.source) || [];
       const messages = [
         {
