@@ -34,7 +34,7 @@
 
 ## 同步知识
 
-在管理员私聊中，可以导入飞书文档、会话中的文件，或 GitHub 项目中指定的 Markdown、纯文本和技能手册。GitHub 来源只允许 `REVIEW_REPOS` 中列出的项目。导入后只读取文字，不执行仓库脚本。技能集合读取指定目录下一层的 `SKILL.md`，每组最多 20 份。
+在管理员私聊中，可以导入飞书文档、会话中的文件，或 GitHub 项目中指定的 Markdown、纯文本和技能手册。GitHub 来源只允许 `REVIEW_REPOS` 中列出的项目。导入后只读取文字，不执行仓库脚本。`group` 保持原有范围，只取下一层英文、数字、下划线或短横线目录中的 `SKILL.md`。`tree` 从指定目录开始递归查找，包含目录本身和中文子目录。两种集合都从同一份 Git 目录快照读取普通文件，跳过隐藏子目录、符号链接和子模块。每组最多 20 份、合计 80000 字。若目录被截断、超限或读取失败，保留上个版本。
 
 ```text
 /source doc 文档编号 | 服务说明
@@ -42,6 +42,7 @@
 /source git owner/repo/README.md | 项目入口
 /source skill owner/repo/skills/help | 答疑
 /source group owner/repo/skills | 团队技能
+/source tree owner/repo/guides | 多层操作手册
 /source list
 /source refresh 来源编号
 /source remove 来源编号

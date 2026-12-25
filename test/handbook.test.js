@@ -63,13 +63,23 @@ test("GitHub source import is restricted to allowed repositories and treats skil
   const http = async (url, init) => {
     urls.push(url);
     assert.equal(init.redirect, "error");
-    if (url.endsWith("/collection"))
-      return Response.json([
-        { name: "alpha", type: "dir" },
-        { name: "beta", type: "dir" },
-      ]);
+    if (url.endsWith("/git/trees/HEAD"))
+      return Response.json({
+        tree: [{ type: "tree", path: "collection", sha: "c".repeat(40) }],
+      });
+    if (url.endsWith("c".repeat(40) + "?recursive=1"))
+      return Response.json({
+        sha: "c".repeat(40),
+        tree: ["alpha", "beta"].map((name) => ({
+          type: "blob",
+          path: name + "/SKILL.md",
+          mode: "100644",
+          sha: name[0].repeat(40),
+        })),
+      });
     return Response.json({
       type: "file",
+      sha: url.split("/").at(-1),
       size: 10,
       encoding: "base64",
       content: Buffer.from("hello").toString("base64"),

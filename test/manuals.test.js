@@ -100,15 +100,26 @@ test("manual catalog preserves section boundaries and pinned revisions for impor
   });
   let content = "旧版说明";
   const source = async (url) => {
-    if (url.endsWith("/docs"))
-      return Response.json(
-        ["alpha", "beta"].map((name) => ({ name, type: "dir" })),
-      );
-    const text = url.includes("/alpha/")
+    if (url.endsWith("/git/trees/HEAD"))
+      return Response.json({
+        tree: [{ type: "tree", path: "docs", sha: "c".repeat(40) }],
+      });
+    if (url.endsWith("c".repeat(40) + "?recursive=1"))
+      return Response.json({
+        sha: "c".repeat(40),
+        tree: ["alpha", "beta"].map((name) => ({
+          type: "blob",
+          path: name + "/SKILL.md",
+          mode: "100644",
+          sha: name[0].repeat(40),
+        })),
+      });
+    const text = url.endsWith("a".repeat(40))
       ? "# 交接\n## 文内标题\n" + content + "\n"
       : "# 返工\n另一份手册";
     return Response.json({
       type: "file",
+      sha: url.split("/").at(-1),
       size: Buffer.byteLength(text),
       encoding: "base64",
       content: Buffer.from(text).toString("base64"),
@@ -159,4 +170,95 @@ test("manual catalog paginates and keeps malformed front matter as text", async 
   assert.equal(directory(rows, "guide1").total, 4);
   assert.throws(() => directory(rows, "", 0));
   assert.throws(() => directory(rows, "", 3));
+});
+test("manual catalog imports nested regular blobs from one Git tree without expanding earlier grants", async (t) => {
+  const { engine } = await fixture(t, undefined, {
+    REVIEW_REPOS: ["example/sample"],
+  });
+  const root = "d".repeat(40),
+    folder = "e".repeat(40),
+    seen = [];
+  let truncated = false,
+    failSecond = false;
+  const entry = (path, s = "a", mode = "100644") => ({
+    type: "blob",
+    mode,
+    path,
+    sha: s.repeat(40),
+  });
+  const source = async (url) => {
+    const suffix = url.split("/git/").at(-1);
+    if (suffix === "trees/HEAD")
+      return Response.json({
+        tree: [{ type: "tree", path: "docs", sha: root }],
+      });
+    if (suffix === "trees/" + root)
+      return Response.json({
+        sha: root,
+        tree: [{ type: "tree", path: "guides", sha: folder }],
+      });
+    if (suffix === "trees/" + folder + "?recursive=1")
+      return Response.json({
+        sha: folder,
+        truncated,
+        tree: [
+          entry("子目录/售后/SKILL.md", "b"),
+          entry("alpha/SKILL.md"),
+          entry("readme.md", "f"),
+          entry("alpha/.draft/SKILL.md", "f"),
+          entry("secret/SKILL.md", "f", "120000"),
+          entry("old/SKILL.md", "f", "160000"),
+          entry("SKILL.md", "c"),
+        ],
+      });
+    const sha = suffix.split("/")[1];
+    seen.push(sha[0]);
+    assert.ok(["a", "b", "c"].includes(sha[0]));
+    return Response.json({
+      sha: failSecond && sha.startsWith("b") ? root : sha,
+      size: 1,
+      encoding: "base64",
+      content: Buffer.from(sha[0]).toString("base64"),
+    });
+  };
+  const ref = "example/sample/docs/guides";
+  const sections = [];
+  assert.equal(
+    await readSource(engine, { ref, kind: "group" }, source),
+    "## alpha\na",
+  );
+  assert.deepEqual(seen.splice(0), ["a"]);
+  const text = await readSource(
+    engine,
+    { ref, kind: "tree" },
+    source,
+    sections,
+  );
+  assert.deepEqual(seen.splice(0), ["c", "a", "b"]);
+  assert.equal(sections.length, 3);
+  assert.deepEqual(
+    sections.map(({ start, length }) =>
+      text
+        .split("\n")
+        .slice(start - 1, start - 1 + length)
+        .join(""),
+    ),
+    ["c", "a", "b"],
+  );
+  const sync = new Handbook(engine, (e, s, _, parts) =>
+    readSource(e, s, source, parts),
+  );
+  const row = await sync.register(
+    { dm: true, sid: "private", speaker: "owner" },
+    "tree",
+    ref,
+    "操作手册",
+  );
+  assert.equal(manuals(engine, "private").length, 3);
+  failSecond = true;
+  await assert.rejects(sync.refresh(row), /版本不匹配/);
+  truncated = true;
+  await assert.rejects(sync.refresh(row), /不完整/);
+  assert.equal(engine.library.read("private", row.page).version, 1);
+  assert.equal(engine.library.read("private", row.page).text, text);
 });

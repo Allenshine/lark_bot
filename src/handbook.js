@@ -24,11 +24,7 @@ function github(config, repo, path, transport) {
   const headers = { Accept: "application/vnd.github+json" };
   if (config.GITHUB_TOKEN)
     headers.Authorization = "Bearer " + config.GITHUB_TOKEN;
-  const url =
-    "https://api.github.com/repos/" +
-    repo +
-    "/contents/" +
-    path.split("/").map(encodeURIComponent).join("/");
+  const url = "https://api.github.com/repos/" + repo + "/" + path;
   return transport(url, {
     headers,
     redirect: "error",
@@ -60,7 +56,9 @@ export async function readSource(engine, s, transport = fetch, sections = []) {
     return documentText(s.ref, bytes);
   }
   const { repo, path } = gitPath(s.ref);
-  const read = (p) => github(engine.config, repo, p, transport);
+  const get = (endpoint) => github(engine.config, repo, endpoint, transport);
+  const read = (p) =>
+    get("contents/" + p.split("/").map(encodeURIComponent).join("/"));
   if (s.kind === "git") {
     if (!/\.(md|txt|mdx)$/i.test(path))
       throw Error("仅可导入 Markdown 和纯文本");
@@ -75,21 +73,67 @@ export async function readSource(engine, s, transport = fetch, sections = []) {
     });
     return text;
   }
-  if (s.kind !== "group") throw Error("不支持的来源类型");
-  const list = await read(path);
-  if (!Array.isArray(list)) throw Error("手册集合需要目录");
-  const items = list.filter((i) => i.type === "dir" && /^[\w-]+$/.test(i.name));
+  if (s.kind === "tree" || s.kind === "group")
+    return collection(get, path, s.kind === "tree", sections);
+  throw Error("不支持的来源类型");
+}
+async function collection(get, path, recursive, sections) {
+  const validSha = (value) => /^[a-f0-9]{40}$/.test(value);
+  let sha = "HEAD";
+  const directory = async (recursive) => {
+    const result = await get(
+      "git/trees/" + sha + (recursive ? "?recursive=1" : ""),
+    );
+    if (
+      result.truncated ||
+      !Array.isArray(result.tree) ||
+      (sha !== "HEAD" && result.sha !== sha)
+    )
+      throw Error("手册目录不完整，请指定更小的目录");
+    return result.tree;
+  };
+  for (const part of path.split("/")) {
+    const folder = (await directory(false)).find(
+      (x) => x.type === "tree" && x.path === part,
+    );
+    if (!folder || !validSha(folder.sha) || part.startsWith("."))
+      throw Error("找不到指定的可读目录");
+    sha = folder.sha;
+  }
+  const items = (await directory(true))
+    .filter((x) => {
+      if (
+        x.type !== "blob" ||
+        !["100644", "100755"].includes(x.mode) ||
+        !safePath.test(x.path)
+      )
+        return false;
+      const parts = x.path.split("/");
+      return (
+        parts.pop() === "SKILL.md" &&
+        parts.every((name) => !name.startsWith(".")) &&
+        (recursive || (parts.length === 1 && /^[\w-]+$/.test(parts[0])))
+      );
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   if (!items.length || items.length > 20)
     throw Error("请选择包含 1 到 20 份手册的目录");
+  if (items.some((x) => !validSha(x.sha) || x.size > 80000))
+    throw Error("手册条目无效或过大");
   const result = [];
+  const ranges = [];
   let start = 2;
   for (const item of items) {
-    const data = markdownFile(await read(path + "/" + item.name + "/SKILL.md"));
+    const blob = await get("git/blobs/" + item.sha);
+    if (blob.sha !== item.sha) throw Error("手册版本不匹配");
+    const data = markdownFile({ ...blob, type: "file" });
     const length = data.split("\n").length;
-    sections.push({ path: item.name + "/SKILL.md", start, length });
-    result.push("## " + item.name + "\n" + data);
+    ranges.push({ path: item.path, start, length });
+    const title = item.path.replace(/\/SKILL\.md$/, "");
+    result.push("## " + title + "\n" + data);
     start += length + 2;
   }
+  sections.push(...ranges);
   return result.join("\n\n");
 }
 
