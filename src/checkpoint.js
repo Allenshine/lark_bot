@@ -5,6 +5,8 @@ const repeatable = new Set([
   "history",
   "search",
   "read_page",
+  "list_manuals",
+  "read_manual",
   "search_project",
   "read_project",
   "compare_project",

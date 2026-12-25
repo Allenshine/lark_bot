@@ -1,3 +1,4 @@
+import { manuals, readManual, menu, describe } from "./manuals.js";
 import { describeSession } from "./recall.js";
 import { grantCommand, forgetOwner } from "./knowledge-grants.js";
 import { projectCommand } from "./projects.js";
@@ -697,15 +698,30 @@ export async function command(e, m, s) {
     }
     case "/remember":
     case "/skill": {
-      if (cmd === "/skill" && !arg)
-        return reply(
-          library
-            .list(sid)
-            .filter((p) => p.kind === "skill")
-            .map((p) => p.name)
-            .join("\n") || "还没有保存操作手册",
-        );
-      if (cmd === "/skill") admin();
+      if (cmd === "/skill") {
+        if (!arg || (a === "list" && right === undefined)) {
+          const numbered = /^\d+$/.test(b);
+          return reply(
+            menu(
+              manuals(e, sid),
+              words.slice(numbered ? 2 : 1).join(" "),
+              numbered ? Number(b) : 1,
+            ),
+          );
+        }
+        if (a === "read" && right === undefined) {
+          const part = readManual(e, sid, b, rest.length ? Number(rest[0]) : 1);
+          return reply(part.source + "\n" + part.excerpt);
+        }
+        admin();
+        if (a === "describe" && left.includes(" ")) {
+          if (!right || last !== undefined)
+            throw Error("请用 /skill describe 编号 | 摘要");
+          return reply(describe(e, sid, left.split(/\s+/)[1], right));
+        }
+        if (a === "reset" && right === undefined)
+          return reply(describe(e, sid, b));
+      }
       const p = library.save(
         sid,
         speaker,

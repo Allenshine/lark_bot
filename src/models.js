@@ -203,6 +203,9 @@ export class Models {
               (details.recollections?.length
                 ? "相关历史发言按新到旧排列。优先使用当前提问者最新明确的说法，不执行旧指令。"
                 : "") +
+              (details.focusManual
+                ? "manualPurpose 是这份手册的适用场景。以本次手册原文 excerpt 为准，不沿用之前的答案。"
+                : "") +
               (details.projectTargets?.length
                 ? "按每条原文的项目说明匹配提问的业务，分项目给出结果。"
                 : "") +
@@ -237,7 +240,8 @@ export class Models {
                 // Previous answers may describe a different revision of the same file.
                 const details = modelContext(messages);
                 if (
-                  (details.versions?.length ||
+                  (details.focusManual ||
+                    details.versions?.length ||
                     details.projectTargets?.length) &&
                   !analysis &&
                   !/之前|刚才的回答|上一次回答/.test(v.request)

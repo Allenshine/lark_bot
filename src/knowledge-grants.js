@@ -20,8 +20,17 @@ export function approvedPages(db, sid) {
     )
       continue;
     // The original private conversation, owner and source reference stay private.
-    const { key, name, kind, text, version, updated } = page;
-    pages.push({ key, name, kind, text, version, updated, shared: true });
+    const { key, name, kind, text, version, updated, sections } = page;
+    pages.push({
+      key,
+      name,
+      kind,
+      text,
+      version,
+      updated,
+      sections,
+      shared: true,
+    });
   }
   return pages;
 }

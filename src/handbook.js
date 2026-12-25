@@ -53,7 +53,7 @@ function markdownFile(file) {
     throw Error("超出文本文件限制");
   return new TextDecoder("utf-8", { fatal: true }).decode(content);
 }
-export async function readSource(engine, s, transport = fetch) {
+export async function readSource(engine, s, transport = fetch, sections = []) {
   if (s.kind === "doc") return engine.port.document(s.ref);
   if (s.kind === "file") {
     const bytes = await engine.tools.read(s.sid, s.ref);
@@ -66,7 +66,15 @@ export async function readSource(engine, s, transport = fetch) {
       throw Error("仅可导入 Markdown 和纯文本");
     return markdownFile(await read(path));
   }
-  if (s.kind === "skill") return markdownFile(await read(path + "/SKILL.md"));
+  if (s.kind === "skill") {
+    const text = markdownFile(await read(path + "/SKILL.md"));
+    sections.push({
+      path: "SKILL.md",
+      start: 1,
+      length: text.split("\n").length,
+    });
+    return text;
+  }
   if (s.kind !== "group") throw Error("不支持的来源类型");
   const list = await read(path);
   if (!Array.isArray(list)) throw Error("手册集合需要目录");
@@ -74,9 +82,13 @@ export async function readSource(engine, s, transport = fetch) {
   if (!items.length || items.length > 20)
     throw Error("请选择包含 1 到 20 份手册的目录");
   const result = [];
+  let start = 2;
   for (const item of items) {
     const data = markdownFile(await read(path + "/" + item.name + "/SKILL.md"));
+    const length = data.split("\n").length;
+    sections.push({ path: item.name + "/SKILL.md", start, length });
     result.push("## " + item.name + "\n" + data);
+    start += length + 2;
   }
   return result.join("\n\n");
 }
@@ -123,13 +135,16 @@ export class Handbook {
         )
       )
         throw Error("登记人权限已变化");
-      const text = await this.load(this.e, row);
+      const sections = [];
+      const text = await this.load(this.e, row, undefined, sections);
       if (!text.trim() || text.length > 80000)
         throw Error("来源为空或超过 80000 字");
       const saved = this.db.get("source", row.id);
       if (row.page && !saved) throw Error("此来源已被移除");
       const changed =
-        row.hash !== hash(text) || !this.db.get("page", row.page || "");
+        row.hash !== hash(text) ||
+        !this.db.get("page", row.page || "") ||
+        (sections.length > 0 && !this.db.get("page", row.page || "")?.sections);
       if (changed) {
         const page = this.e.library.save(
           row.sid,
@@ -138,6 +153,7 @@ export class Handbook {
           text,
           "source",
           row.id,
+          sections.length ? sections : undefined,
         );
         row.page = page.key;
         row.hash = hash(text);

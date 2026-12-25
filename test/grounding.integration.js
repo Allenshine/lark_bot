@@ -353,3 +353,58 @@ test("same-session code questions use project descriptions, remember the selecte
       assert.doesNotMatch(r.answer, sources[0] === "alpha" ? /58/ : /36/);
   }
 });
+test("real local inference finds a project manual by a scoped synonym after an unrelated answer", async (t) => {
+  const local = settings(
+    {
+      LOCAL_AI_URL: process.env.LOCAL_AI_URL || "http://127.0.0.1:11434/v1",
+      LOCAL_MODEL: process.env.LOCAL_MODEL || "qwen3.5:0.8b",
+    },
+    true,
+  );
+  const model = new Models(local);
+  const { engine, send, db } = await fixture(t, (ctx) => model.respond(ctx), {
+    MODELS: local.MODELS,
+  });
+  engine.session({ chat: "team", sid: "team" });
+  engine.projects.install({
+    name: "market",
+    commit: "d".repeat(40),
+    scopes: ["team/*"],
+    files: new Map([
+      [
+        "guides/locker/SKILL.md",
+        "---\nname: locker-help\ndescription: 储物柜损坏处理\n---\n储物柜损坏请前往蓝海站报修。",
+      ],
+      [
+        "guides/ticket/SKILL.md",
+        "---\nname: ticket-help\ndescription: >-\n  门店买家\n  补领小票\n---\n请前往琥珀台提交补领。",
+      ],
+    ]),
+  });
+  const topic = { root: "one", thread: "one" };
+  const guest = { ...topic, user: "guest" };
+  const { manuals } = await import("../src/manuals.js");
+  const id = manuals(engine, "team/one").find(
+    (x) => x.summary.name === "ticket-help",
+  ).summary.id;
+  await send("/skill describe " + id + " | 电子收据遗失", topic);
+  await send("查手册，储物柜损坏要去哪报修？", guest);
+  assert.match(db.list("run")[0].answer, /蓝海站/);
+  await send("有哪些技能手册？", guest);
+  const menu = db.list("run")[0].answer;
+  assert.match(menu, /locker-help/);
+  assert.match(menu, /ticket-help/);
+  await send("查手册，电子收据遗失，应该去哪里？", guest);
+  const run = db.list("run")[0];
+  t.diagnostic(
+    JSON.stringify({
+      tokens: run.tokens,
+      sources: run.sources,
+      answer: run.answer,
+    }),
+  );
+  assert.ok(run.tokens > 0);
+  assert.match(run.sources[0], /ticket\/SKILL\.md#L1/);
+  assert.match(run.answer.split("\n\n检索参考")[0], /琥珀台/);
+  assert.doesNotMatch(run.answer, /蓝海站/);
+});

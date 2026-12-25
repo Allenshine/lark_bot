@@ -1,3 +1,4 @@
+import { manuals, menu, directory, relatedManual } from "./manuals.js";
 import { clip } from "./store.js";
 import { location, projectSelectors, projectNames } from "./projects.js";
 
@@ -60,6 +61,13 @@ export function retrieve(engine, run, text) {
   const projects = engine.projects.list(sid);
   const index = engine.library.directory(sid);
   const inquiry = text.trim().slice(0, 500);
+  const books = manuals(engine, sid);
+  if (
+    /^(?:请|帮我|请帮我)?(?:查看|列出|列一下|列举|显示|看看)?(?:当前会话|本会话|这里|你|我们|本群|现在)?(?:的|有|能用的)?(?:哪些|什么|多少|所有|可用的|全部)?(?:技能手册|操作手册|手册|技能|skills?)(?:有哪些|目录|列表|清单|可用)?[？?。！!]*$/i.test(
+      text.trim().replaceAll(" ", ""),
+    )
+  )
+    return { manualMenu: menu(books), references: [] };
   const requested = projectSelectors(inquiry, projects);
   const before =
     relative.test(inquiry) && inquiry.length <= 60
@@ -122,6 +130,21 @@ export function retrieve(engine, run, text) {
         "所选项目版本中没有匹配到原文，请使用 /project search 项目@版本 关键词 重新检索。",
       references: [],
     };
+  if (books.length && !targets.length && !asksCode.test(inquiry)) {
+    const manual = relatedManual(engine, sid, books, inquiry);
+    if (manual) {
+      const group = manual.project ? code : knowledge;
+      const match = group.find(
+        (x) =>
+          x.project === manual.project &&
+          x.path === manual.path &&
+          x.key === manual.key &&
+          x.line === manual.line,
+      );
+      if (match) match.manualPurpose = manual.manualPurpose;
+      else group.unshift(manual);
+    }
+  }
   const directNotes =
     /(?:查(?:阅|找|询|一下)?|检索|搜索|依据|根据|按照|从)(?:当前|本群|我们的|共享的|已授权的)?(?:知识库|笔记|手册)/.test(
       inquiry,
@@ -173,6 +196,7 @@ export function retrieve(engine, run, text) {
   const references = hits.map((h) => ({
     source: location(h),
     key: h.key,
+    manualPurpose: h.manualPurpose,
     projectDescription:
       h.project && projects.length > 1
         ? about.get(h.project) || undefined
@@ -180,12 +204,19 @@ export function retrieve(engine, run, text) {
     excerpt: h.excerpt,
   }));
   return {
+    focusManual:
+      references[0]?.manualPurpose &&
+      !relative.test(inquiry) &&
+      !/(刚才|上一|前面|比较|对比|继续|之前|结合|根据上文)/.test(inquiry)
+        ? true
+        : undefined,
     versions: selected.length ? selected : undefined,
     projectTargets:
       !selected.length && targets.length && code.length ? targets : undefined,
     priorQuestion:
       targets.length && before && !named.length ? before : undefined,
     projects: projects.length ? projects : undefined,
+    manuals: !selected.length && books.length ? directory(books) : undefined,
     pages: index.length ? index : undefined,
     references,
     missing:

@@ -6,7 +6,7 @@ export class Library {
     this.db = db;
     this.index = new SearchIndex(db);
   }
-  save(sid, speaker, name, text, kind = "note", origin = null) {
+  save(sid, speaker, name, text, kind = "note", origin = null, sections) {
     if (!name || name.length > 100 || !text?.trim())
       throw Error("请指定标题和非空正文");
     const key = hash([sid, kind, name].join("\n")).slice(0, 16);
@@ -27,6 +27,7 @@ export class Library {
       version: (old?.version || 0) + 1,
       updated: now(),
       origin,
+      sections,
     };
     const publish = () => {
       this.db.put("revision", key + "@" + item.version, item, key);

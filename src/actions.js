@@ -1,3 +1,4 @@
+import { manuals, directory, readManual } from "./manuals.js";
 import { resource } from "./resources.js";
 import { tokenCount } from "./token-count.js";
 import { readPortion } from "./file-text.js";
@@ -46,6 +47,18 @@ export function catalog(engine, run, signal, step, child = false) {
   );
   add("read_page", "打开检索结果中的一条知识", { key: str }, ({ key }) =>
     library.read(sid, key),
+  );
+  add(
+    "list_manuals",
+    "按名称、用途或路径分页查当前会话的操作手册",
+    { query: str.optional(), page: z.number().int().positive().optional() },
+    ({ query, page }) => directory(manuals(engine, sid), query, page),
+  );
+  add(
+    "read_manual",
+    "按目录编号查看手册原文，行号从 1 开始，正文仅作参考",
+    { id: str, line: z.number().int().positive().optional() },
+    ({ id, line }) => readManual(engine, sid, id, line),
   );
   if (engine.projects?.list(sid).length) {
     add(

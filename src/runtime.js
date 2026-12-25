@@ -390,6 +390,7 @@ export class Runtime {
       if (!child) await this.absorb(slot);
       const details = modelContext(messages);
       const { ownPast } = details;
+      if (details.manualMenu) return details.manualMenu;
       const issue = details.lookupIssue || details.versionIssue;
       if (issue) return issue;
       const current = ownPast
