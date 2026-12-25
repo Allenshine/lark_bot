@@ -170,3 +170,77 @@ test("project versions use committed local refs, collapse shared ancestors, and 
   p.remove("orchard");
   assert.equal(db.first("SELECT COUNT(*) n FROM project_hits").n, 0);
 });
+import { sourcePlan, syncProjects } from "../scripts/project.js";
+import { watchProjects } from "../src/project-watch.js";
+import { setTimeout as sleep } from "node:timers/promises";
+
+test("project tracking follows committed branch tips in a child, marks stale reads and never restores revoked access", async (t) => {
+  const { engine, config, db } = await fixture(t);
+  const dir = join(config.root, "data");
+  mkdirSync(dir);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  function commit(value) {
+    writeFileSync(join(dir, "orchard.md"), value);
+    git("add", "orchard.md");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=fixture@example.org",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "test",
+    );
+  }
+  commit("pickingDay is Monday");
+  engine.session({ sid: "team", chat: "team" });
+  const p = engine.projects;
+  const name = "fruit";
+  const paths = ["orchard.md"];
+  assert.throws(() => sourcePlan(dir, paths, undefined, 1));
+  const tracking = sourcePlan(dir, paths, ["main"], 1);
+  const record = {
+    name,
+    scopes: ["team"],
+    tracking,
+    revisions: snapshots(dir, paths, branchTips(dir, ["main"])),
+  };
+  p.install(record);
+  const generation = db.get("projectTracking", name).generation;
+  const read = () => p.read("team", "fruit@main", "orchard.md");
+  writeFileSync(join(dir, "orchard.md"), "dirty");
+  assert.equal(syncProjects(p, name)[0].state, "current");
+  assert.match(read().excerpt, /Monday/);
+  commit("pickingDay is Tuesday");
+  const stop = watchProjects(db, config.root, 100);
+  try {
+    for (let i = 0; i < 120 && !read().excerpt.includes("Tuesday"); i++)
+      await sleep(50);
+    assert.match(read().excerpt, /Tuesday/);
+  } finally {
+    stop();
+  }
+  assert.throws(() => p.install({ ...record, expected: generation }), /授权/);
+  assert.match(read().excerpt, /Tuesday/);
+  assert.ok(!JSON.stringify(p.list("team")).includes(dir));
+  git("branch", "-m", "other");
+  assert.equal(syncProjects(p, name)[0].state, "stale");
+  assert.equal(read().stale, true);
+  assert.match(projectCommand(p, "team", "search pickingDay"), /同步失败/);
+  git("branch", "-m", "main");
+  assert.equal(syncProjects(p, name)[0].state, "current");
+  assert.equal(read().stale, undefined);
+  const latest = db.get("projectTracking", name).generation;
+  p.remove(name);
+  assert.throws(() => p.install({ ...record, expected: latest }), /授权/);
+  assert.deepEqual(syncProjects(p), []);
+  assert.throws(read);
+  p.install(record);
+  p.install({ ...record, tracking: undefined });
+  assert.deepEqual(syncProjects(p), []);
+  assert.equal(db.first("SELECT COUNT(*) n FROM project_files").n, 1);
+});

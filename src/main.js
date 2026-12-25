@@ -5,6 +5,7 @@ import { settings, missing } from "./settings.js";
 import { openStore, clean } from "./store.js";
 import { Feishu } from "./feishu.js";
 import { Playground } from "./playground.js";
+import { watchProjects } from "./project-watch.js";
 import { Engine } from "./engine.js";
 import { consoleServer } from "./control.js";
 
@@ -64,10 +65,12 @@ async function run() {
       () => {},
     );
   };
+  const stopWatching = demo ? null : watchProjects(db, cfg.root);
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
     closing = true;
+    stopWatching?.();
     process.off("message", requested);
     if (process.connected) process.disconnect();
     await control.close();

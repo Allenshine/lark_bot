@@ -240,6 +240,17 @@ npm run project -- remove orchard
 - `/project diff orchard release main src/garden.ts` 对比两边均可读的同一路径。
 - `/project search pickingDay` 查代码符号或中文关键词。结果含提交、路径、起始行与摘录。
 - `/project read orchard src/garden.ts 10` 从第 10 行开始读取。无法读取工作区改动和未导入文件。
+### 可选的本地分支自动同步
+
+只有使用 `track` 才会授权后续提交中的选定内容。请确认相应分支、路径及未来提交都可以分享给所选会话。主机管理员可以在项目目录执行以下命令。
+
+```bash
+PROJECT_SCOPES='chat_a' PROJECT_BRANCHES='main,release' PROJECT_DEPTH=2 npm run project -- track orchard ./orchard src docs
+npm run project -- sync orchard
+```
+
+正式服务启动时和之后每五分钟检查本地 Git 分支。手动 `sync` 省略名称时检查全部跟随项目。只读本地已提交对象，不会切换工作区或从远端拉取。同步失败时保留上一份快照，`/project list` 与检索出处会显示提示。每次更新都按原名单重新检查授权。重新执行 `import` 改为固定快照，`remove` 同时移除索引和跟随配置。后台同步过程中撤销的授权不会恢复。已删除的旧版本可能仍存在于备份或聊天记录中。
+
 ## 查看会话范围与长对话
 
 `/context` 显示当前会话类型、你的角色、历史条数、可用项目及版本、知识数量、指引和正在运行的任务数。群聊主流由群内成员共享，话题单独维护历史。询问「我之前说的某件事」会优先匹配当前发送人的历史发言。群内的其他人仍能看到群消息，个人隐私请使用私聊。

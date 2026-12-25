@@ -1,4 +1,4 @@
-import { clean, clip } from "./store.js";
+import { clean, clip, uid } from "./store.js";
 import { changes, printChanges } from "./knowledge-history.js";
 import { terms } from "./search-index.js";
 
@@ -52,12 +52,13 @@ export class Projects {
             (s.endsWith("/*") && s.slice(0, -2) === sid.split("/")[0]),
         ),
       )
-      .map(({ name, commit, count, description, versions }) => ({
+      .map(({ name, commit, count, description, versions, sync }) => ({
         name,
         commit,
         count,
         description,
         versions,
+        sync,
       }));
   }
   remove(name) {
@@ -74,8 +75,18 @@ export class Projects {
       this.db.run("DELETE FROM project_files WHERE project=?", key);
     }
     this.db.delete("project", name);
+    this.db.delete("projectTracking", name);
   }
-  install({ name, description = "", commit, scopes, files, revisions }) {
+  install({
+    name,
+    description = "",
+    commit,
+    scopes,
+    files,
+    revisions,
+    tracking,
+    expected,
+  }) {
     const snapshots = revisions ?? [{ commit, files, refs: [] }];
     if (
       !validName.test(name) ||
@@ -106,33 +117,75 @@ export class Projects {
       name,
       commit: versions[0].commit,
       count: versions[0].count,
+      sync: tracking ? "tracked" : undefined,
       versions,
       scopes: [...new Set(scopes)],
       description: clean(description, 250),
     };
-    db.transaction(() => {
-      this.drop(name);
-      const add = db.db.prepare("INSERT INTO project_hits VALUES (?,?,?,?,?)");
-      for (const revision of snapshots) {
-        const key = name + "@" + revision.commit;
-        for (const [path, text] of revision.files) {
-          db.run("INSERT INTO project_files VALUES (?,?,?)", key, path, text);
-          const title = tokens(path);
-          for (const block of blocks(text)) {
-            const keys = new Set([...title, ...tokens(block.text)]);
-            for (const term of keys)
-              add.run(
-                key,
-                term,
-                path,
-                block.line,
-                title.includes(term) ? 3 : 1,
-              );
+    // Build the keyword index before taking the shared database's writer lock.
+    db.db.exec(
+      "CREATE TEMP TABLE staged_terms AS SELECT * FROM project_hits WHERE 0",
+    );
+    try {
+      db.db.exec("SAVEPOINT build_index");
+      try {
+        let terms = 0;
+        const add = db.db.prepare(
+          "INSERT INTO staged_terms VALUES (?,?,?,?,?)",
+        );
+        for (const revision of snapshots) {
+          const key = name + "@" + revision.commit;
+          for (const [path, text] of revision.files) {
+            const title = tokens(path);
+            for (const block of blocks(text)) {
+              const keys = new Set([...title, ...tokens(block.text)]);
+              terms += keys.size;
+              if (terms > 1000000) throw Error("项目索引过大，请缩小范围");
+              for (const term of keys)
+                add.run(
+                  key,
+                  term,
+                  path,
+                  block.line,
+                  title.includes(term) ? 3 : 1,
+                );
+            }
           }
         }
+      } catch (error) {
+        db.db.exec("ROLLBACK TO build_index");
+        throw error;
+      } finally {
+        db.db.exec("RELEASE build_index");
       }
-      db.put("project", name, meta);
-    });
+      db.transaction(() => {
+        if (
+          expected &&
+          db.get("projectTracking", name)?.generation !== expected
+        )
+          throw Error("授权或项目版本已变更");
+        this.drop(name);
+        for (const revision of snapshots) {
+          for (const [path, text] of revision.files)
+            db.run(
+              "INSERT INTO project_files VALUES (?,?,?)",
+              name + "@" + revision.commit,
+              path,
+              text,
+            );
+        }
+        db.run("INSERT INTO project_hits SELECT * FROM staged_terms");
+        db.put("project", name, meta);
+        if (tracking)
+          db.put("projectTracking", name, {
+            ...tracking,
+            name,
+            generation: uid(),
+          });
+      });
+    } finally {
+      db.db.exec("DROP TABLE temp.staged_terms");
+    }
     return {
       name,
       commit: meta.commit,
@@ -161,6 +214,7 @@ export class Projects {
     return {
       name,
       commit,
+      stale: p.sync === "stale",
       key: p.versions ? name + "@" + commit : name,
       versions,
     };
@@ -193,7 +247,14 @@ export class Projects {
       throw Error("无效行号");
     const end = Math.min(line - 1 + Math.min(count, 80), lines.length);
     const excerpt = clip(lines.slice(line - 1, end).join("\n"), 8000);
-    return { project: row.name, commit: row.commit, path, line, excerpt };
+    return {
+      project: row.name,
+      commit: row.commit,
+      path,
+      line,
+      excerpt,
+      ...(row.stale ? { stale: true } : {}),
+    };
   }
   search(sid, raw, name, limit = 5) {
     const query = raw.slice(0, 500);
@@ -357,7 +418,8 @@ export function location(row) {
         " " +
         row.path +
         "#L" +
-        row.line
+        row.line +
+        (row.stale ? "（同步失败，使用上次快照）" : "")
     : row.title + " v" + row.version + " 第" + row.line + "行";
 }
 export function projectCommand(projects, sid, arg) {
@@ -374,6 +436,11 @@ export function projectCommand(projects, sid, arg) {
             " · " +
             p.count +
             " 份文件 " +
+            (p.sync === "stale"
+              ? "同步失败，使用上次快照 · "
+              : p.sync
+                ? "跟随本地分支 · "
+                : "") +
             p.description,
         )
         .join("\n") || "当前会话尚未授权项目，请由主机管理员导入。"

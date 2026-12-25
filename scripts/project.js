@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { liveDirectory, validAppId } from "../src/settings.js";
@@ -141,19 +141,89 @@ export function snapshot(dir, paths, ref = "HEAD") {
   }
   return { commit, files };
 }
+function identity(dir) {
+  const root = realpathSync(
+    localGit(dir, ["rev-parse", "--show-toplevel"]).trim(),
+  );
+  if (root !== realpathSync(dir)) throw Error("请指定 Git 仓库根目录");
+  const gitDir = realpathSync(
+    localGit(dir, ["rev-parse", "--absolute-git-dir"]).trim(),
+  );
+  return [root, gitDir]
+    .map((path) => {
+      const { dev, ino } = statSync(path);
+      return JSON.stringify([path, dev, ino]);
+    })
+    .join("|");
+}
+export function sourcePlan(dir, paths, branches, depth) {
+  if (!branches) throw Error("自动跟随需要明确设置 PROJECT_BRANCHES");
+  dir = realpathSync(dir);
+  return { dir, paths, branches, depth, identity: identity(dir) };
+}
+export function syncProjects(projects, name) {
+  const { db } = projects;
+  const plans = name
+    ? [db.get("projectTracking", name)].filter(Boolean)
+    : db.list("projectTracking", null, -1);
+  if (name && !plans.length) throw Error("未启用此项目的自动同步");
+  return plans.map((plan) => {
+    const { name, generation, dir, paths, branches, depth } = plan;
+    const status = (sync) =>
+      db.transaction(() => {
+        if (db.get("projectTracking", name)?.generation !== generation)
+          return false;
+        const meta = db.get("project", name);
+        if (meta.sync !== sync) db.put("project", name, { ...meta, sync });
+        return true;
+      });
+    try {
+      const meta = db.get("project", name);
+      if (!meta || identity(dir) !== plan.identity)
+        throw Error("项目来源已变更");
+      const tips = branchTips(dir, branches, depth);
+      const previous = meta.versions.map(({ commit, refs }) => ({
+        commit,
+        refs,
+      }));
+      if (JSON.stringify(previous) === JSON.stringify(tips))
+        return { name, state: status("tracked") ? "current" : "superseded" };
+      const revisions = snapshots(dir, paths, tips);
+      if (identity(dir) !== plan.identity) throw Error("项目来源已变更");
+      projects.install({
+        ...meta,
+        revisions,
+        tracking: plan,
+        expected: generation,
+      });
+      return { name, state: "updated", commit: tips[0].commit };
+    } catch {
+      return { name, state: status("stale") ? "stale" : "superseded" };
+    }
+  });
+}
 function main() {
   process.umask(0o077);
-  for (const f of [".env.local", ".env"])
-    if (existsSync(f)) process.loadEnvFile(f);
-  if (!validAppId(process.env.FEISHU_APP_ID)) throw Error("请先接入应用");
   const [op, name, dir, ...paths] = process.argv.slice(2);
-  const db = openStore(liveDirectory(process.env));
+  const scheduled = op === "--scheduled";
+  if (!scheduled) {
+    for (const f of [".env.local", ".env"])
+      if (existsSync(f)) process.loadEnvFile(f);
+    if (!validAppId(process.env.FEISHU_APP_ID)) throw Error("请先接入应用");
+  }
+  const db = openStore(scheduled ? process.cwd() : liveDirectory(process.env));
   try {
     const projects = new Projects(db);
     if (op === "remove" && name) return projects.remove(name);
-    if (op !== "import" || !name || !dir)
+    if (op === "sync" || scheduled) {
+      const results = syncProjects(projects, name);
+      console.log(JSON.stringify(results));
+      if (results.some((r) => r.state === "stale")) process.exitCode = 1;
+      return;
+    }
+    if (!["import", "track"].includes(op) || !name || !dir)
       throw Error(
-        "用法 npm run project -- import 名称 仓库路径 文件或子目录...",
+        "用法 npm run project -- import|track 名称 仓库路径 文件或子目录... 或 sync [名称] 或 remove 名称",
       );
     const scopes = (process.env.PROJECT_SCOPES || "")
       .split(",")
@@ -164,19 +234,19 @@ function main() {
     );
     if (branches && process.env.PROJECT_REF)
       throw Error("请只指定 PROJECT_BRANCHES 或 PROJECT_REF 中的一种");
+    const depth = Number(process.env.PROJECT_DEPTH || 1);
+    const tracking =
+      op === "track" ? sourcePlan(dir, paths, branches, depth) : undefined;
     const selection = branches
       ? {
-          revisions: snapshots(
-            dir,
-            paths,
-            branchTips(dir, branches, Number(process.env.PROJECT_DEPTH || 1)),
-          ),
+          revisions: snapshots(dir, paths, branchTips(dir, branches, depth)),
         }
       : snapshot(dir, paths, process.env.PROJECT_REF || "HEAD");
     const result = projects.install({
       name,
       scopes,
       description: process.env.PROJECT_DESCRIPTION,
+      tracking,
       ...selection,
     });
     console.log(JSON.stringify(result));
